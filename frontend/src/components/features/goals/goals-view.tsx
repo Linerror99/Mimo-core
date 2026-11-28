@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRight,
   Compass,
   Edit3,
@@ -50,6 +52,8 @@ interface GoalsViewProps {
     currentAmount?: number
   ) => Promise<void> | void;
   onDeleteGoal: (id: string) => Promise<void> | void;
+  onArchiveGoal?: (id: string) => Promise<void> | void;
+  onUnarchiveGoal?: (id: string) => Promise<void> | void;
   onRecordContributionTx?: (payload: {
     goal: Goal;
     amount: number;
@@ -97,12 +101,16 @@ export function GoalsView({
   onCreateGoal,
   onUpdateGoal,
   onDeleteGoal,
+  onArchiveGoal,
+  onUnarchiveGoal,
   onRecordContributionTx,
   onDeleteContributionTx,
   onSimulatePurchase,
   onCommitSimulation,
   defaultOpenCreate = false,
 }: GoalsViewProps) {
+  // Onglet Actifs / Archivés
+  const [listTab, setListTab] = useState<"active" | "archived">("active");
   // Dialog création / édition (processus exact de l'ancien GoalDialog)
   const [dialogOpen, setDialogOpen] = useState(defaultOpenCreate);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
@@ -299,177 +307,267 @@ export function GoalsView({
         />
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
-              Objectifs d&apos;épargne & Cagnottes
-            </h1>
-            <Badge variant="info">{goals.length}</Badge>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-            Créez des cagnottes libres ou fixez des objectifs chiffrés pour
-            piloter votre épargne personnelle ou commune.
-          </p>
-        </div>
-        <Button onClick={openCreateDialog}>
-          <Plus className="h-4 w-4" />
-          Nouvel objectif
-        </Button>
-      </div>
+      {/* Header + Onglets Actifs / Archivés */}
+      {(() => {
+        const activeGoals = goals.filter((g) => !g.archived_at);
+        const archivedGoals = goals.filter((g) => Boolean(g.archived_at));
+        const displayedGoals =
+          listTab === "archived" ? archivedGoals : activeGoals;
 
-      {/* Grid of Goals (disposition 3 colonnes de l'ancien SavingsGoalsSection) */}
-      {goals.length === 0 ? (
-        <EmptyState
-          icon={<Target className="h-5 w-5" />}
-          title="Aucun objectif d'épargne pour le moment"
-          description="Créez une cagnotte libre ou fixez-vous un montant cible pour concrétiser vos projets financiers."
-          action={
-            <Button onClick={openCreateDialog}>
-              <Plus className="h-4 w-4" />
-              Créer un objectif
-            </Button>
-          }
-        />
-      ) : (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {goals.map((goal) => {
-            const target =
-              goal.target_amount && Number(goal.target_amount) > 0
-                ? Number(goal.target_amount)
-                : null;
-            const current = Number(goal.current_amount || 0);
-            const progress =
-              target !== null
-                ? Math.min(100, Math.round((current / target) * 100))
-                : null;
-
-            return (
-              <Card
-                key={goal.id}
-                className="cursor-pointer transition-colors hover:border-violet-500/50"
-                onClick={() => openDetailModal(goal)}
-              >
-                <CardContent className="flex h-full flex-col justify-between p-5">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <Badge variant={goal.user_id ? "neutral" : "info"}>
-                        {goal.user_id ? "Personnel" : "Foyer"}
-                      </Badge>
-                      <div
-                        className="flex items-center gap-1"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <ActionMenu
-                          ariaLabel={`Actions pour ${goal.name}`}
-                          items={[
-                            {
-                              label: "Voir les détails",
-                              icon: <ArrowRight className="h-3.5 w-3.5" />,
-                              onClick: () => openDetailModal(goal),
-                            },
-                            {
-                              label: "Modifier",
-                              icon: <Edit3 className="h-3.5 w-3.5" />,
-                              onClick: () => openEditDialog(goal),
-                            },
-                            {
-                              label: "Supprimer",
-                              icon: <Trash2 className="h-3.5 w-3.5" />,
-                              variant: "danger",
-                              dividerBefore: true,
-                              onClick: () => setGoalToDelete(goal),
-                            },
-                          ]}
-                        />
-                      </div>
-                    </div>
-
-                    <h2 className="mt-3 text-[15px] font-semibold text-slate-900 dark:text-zinc-100">
-                      {goal.name}
-                    </h2>
-                    {goal.description && (
-                      <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-zinc-400">
-                        {goal.description}
-                      </p>
+        return (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
+                    Objectifs d&apos;épargne &amp; Cagnottes
+                  </h1>
+                  <Badge variant="info">{displayedGoals.length}</Badge>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                  Créez des cagnottes libres ou fixez des objectifs chiffrés
+                  pour piloter votre épargne personnelle ou commune.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+                  <button
+                    type="button"
+                    onClick={() => setListTab("active")}
+                    className={cn(
+                      "rounded-md px-3 py-1.5 font-semibold transition-colors",
+                      listTab === "active"
+                        ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
+                        : "text-slate-600 dark:text-zinc-400"
                     )}
-
-                    <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2">
-                      <AmountDisplay
-                        amount={current}
-                        decimals={0}
-                        className="text-xl font-semibold text-slate-900 dark:text-zinc-50"
-                      />
-                      {target !== null ? (
-                        <span className="text-xs text-slate-500 dark:text-zinc-400">
-                          sur <AmountDisplay amount={target} decimals={0} />
-                        </span>
-                      ) : (
-                        <Badge variant="neutral">Épargne libre</Badge>
-                      )}
-                    </div>
-
-                    {progress !== null && (
-                      <div className="mt-3 space-y-1">
-                        <div className="flex justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                          <span>Progression</span>
-                          <span className="font-mono tabular-money">
-                            {progress}%
-                          </span>
-                        </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
-                          <div
-                            className={cn(
-                              "h-full rounded-full transition-all",
-                              progress >= 100
-                                ? "bg-emerald-500"
-                                : "bg-violet-600"
-                            )}
-                            style={{ width: `${progress}%` }}
-                          />
-                        </div>
-                      </div>
+                  >
+                    Actifs ({activeGoals.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setListTab("archived")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors",
+                      listTab === "archived"
+                        ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
+                        : "text-slate-600 dark:text-zinc-400"
                     )}
-                  </div>
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                    Archivés ({archivedGoals.length})
+                  </button>
+                </div>
+                <Button onClick={openCreateDialog}>
+                  <Plus className="h-4 w-4" />
+                  Nouvel objectif
+                </Button>
+              </div>
+            </div>
 
-                  {/* Meta Footer (Prélèvement + Échéance) */}
-                  <div className="mt-5 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs dark:border-zinc-800/80">
-                    <div>
-                      <span className="block text-[11px] text-slate-500 dark:text-zinc-400">
-                        Prélèvement
-                      </span>
-                      <span className="font-medium text-slate-800 dark:text-zinc-200">
-                        {goal.monthly_contribution ? (
-                          <>
+            {/* Grid of Goals */}
+            {displayedGoals.length === 0 ? (
+              <EmptyState
+                icon={
+                  listTab === "archived" ? (
+                    <Archive className="h-5 w-5" />
+                  ) : (
+                    <Target className="h-5 w-5" />
+                  )
+                }
+                title={
+                  listTab === "archived"
+                    ? "Aucun objectif archivé"
+                    : "Aucun objectif d'épargne pour le moment"
+                }
+                description={
+                  listTab === "archived"
+                    ? "Les objectifs atteints à 100 % que vous archivez apparaîtront ici."
+                    : "Créez une cagnotte libre ou fixez-vous un montant cible pour concrétiser vos projets financiers."
+                }
+                action={
+                  listTab === "active" ? (
+                    <Button onClick={openCreateDialog}>
+                      <Plus className="h-4 w-4" />
+                      Créer un objectif
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+                {displayedGoals.map((goal) => {
+                  const target =
+                    goal.target_amount && Number(goal.target_amount) > 0
+                      ? Number(goal.target_amount)
+                      : null;
+                  const current = Number(goal.current_amount || 0);
+                  const progress =
+                    target !== null
+                      ? Math.min(100, Math.round((current / target) * 100))
+                      : null;
+                  const isCompleted =
+                    goal.is_completed ?? (target !== null && current >= target);
+                  const isArchived = Boolean(goal.archived_at);
+
+                  return (
+                    <Card
+                      key={goal.id}
+                      className="cursor-pointer transition-colors hover:border-violet-500/50"
+                      onClick={() => openDetailModal(goal)}
+                    >
+                      <CardContent className="flex h-full flex-col justify-between p-5">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={goal.user_id ? "neutral" : "info"}>
+                                {goal.user_id ? "Personnel" : "Foyer"}
+                              </Badge>
+                              {isArchived ? (
+                                <Badge variant="neutral">Archivé</Badge>
+                              ) : isCompleted ? (
+                                <Badge variant="success">Atteint · 100 %</Badge>
+                              ) : null}
+                            </div>
+                            <div
+                              className="flex shrink-0 items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <ActionMenu
+                                ariaLabel={`Actions pour ${goal.name}`}
+                                items={[
+                                  {
+                                    label: "Voir les détails",
+                                    icon: <ArrowRight className="h-3.5 w-3.5" />,
+                                    onClick: () => openDetailModal(goal),
+                                  },
+                                  {
+                                    label: "Modifier",
+                                    icon: <Edit3 className="h-3.5 w-3.5" />,
+                                    onClick: () => openEditDialog(goal),
+                                  },
+                                  ...(onArchiveGoal && !isArchived && isCompleted
+                                    ? [
+                                        {
+                                          label: "Archiver",
+                                          icon: (
+                                            <Archive className="h-3.5 w-3.5" />
+                                          ),
+                                          onClick: () => onArchiveGoal(goal.id),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(onUnarchiveGoal && isArchived
+                                    ? [
+                                        {
+                                          label: "Désarchiver",
+                                          icon: (
+                                            <ArchiveRestore className="h-3.5 w-3.5" />
+                                          ),
+                                          onClick: () =>
+                                            onUnarchiveGoal(goal.id),
+                                        },
+                                      ]
+                                    : []),
+                                  {
+                                    label: "Supprimer",
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    variant: "danger",
+                                    dividerBefore: true,
+                                    onClick: () => setGoalToDelete(goal),
+                                  },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          <h2 className="mt-3 text-[15px] font-semibold text-slate-900 dark:text-zinc-100">
+                            {goal.name}
+                          </h2>
+                          {goal.description && (
+                            <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-zinc-400">
+                              {goal.description}
+                            </p>
+                          )}
+
+                          <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2">
                             <AmountDisplay
-                              amount={Number(goal.monthly_contribution)}
+                              amount={current}
                               decimals={0}
-                            />{" "}
-                            / mois
-                          </>
-                        ) : (
-                          "Libre"
-                        )}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="block text-[11px] text-slate-500 dark:text-zinc-400">
-                        Échéance
-                      </span>
-                      <span className="font-mono font-medium text-slate-800 tabular-money dark:text-zinc-200">
-                        {goal.target_date
-                          ? formatDateFr(goal.target_date)
-                          : "Libre"}
-                      </span>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                              className="text-xl font-semibold text-slate-900 dark:text-zinc-50"
+                            />
+                            {target !== null ? (
+                              <span className="text-xs text-slate-500 dark:text-zinc-400">
+                                sur{" "}
+                                <AmountDisplay amount={target} decimals={0} />
+                              </span>
+                            ) : (
+                              <Badge variant="neutral">Épargne libre</Badge>
+                            )}
+                          </div>
+
+                          {progress !== null && (
+                            <div className="mt-3 space-y-1">
+                              <div className="flex justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                                <span>Progression</span>
+                                <span className="font-mono tabular-money">
+                                  {progress}%
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
+                                <div
+                                  className={cn(
+                                    "h-full rounded-full transition-all",
+                                    progress >= 100
+                                      ? "bg-emerald-500"
+                                      : "bg-violet-600"
+                                  )}
+                                  style={{ width: `${progress}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Meta Footer (Prélèvement + Échéance) */}
+                        <div className="mt-5 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs dark:border-zinc-800/80">
+                          <div>
+                            <span className="block text-[11px] text-slate-500 dark:text-zinc-400">
+                              Prélèvement
+                            </span>
+                            <span className="font-medium text-slate-800 dark:text-zinc-200">
+                              {goal.monthly_contribution ? (
+                                <>
+                                  <AmountDisplay
+                                    amount={Number(goal.monthly_contribution)}
+                                    decimals={0}
+                                  />{" "}
+                                  / mois
+                                </>
+                              ) : (
+                                "Libre"
+                              )}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="block text-[11px] text-slate-500 dark:text-zinc-400">
+                              Échéance
+                            </span>
+                            <span className="font-mono font-medium text-slate-800 tabular-money dark:text-zinc-200">
+                              {goal.target_date
+                                ? formatDateFr(goal.target_date)
+                                : "Libre"}
+                            </span>
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* Modal: Create / Edit Goal (processus exact de GoalDialog) */}
       <Modal

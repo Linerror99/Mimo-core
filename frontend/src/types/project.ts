@@ -54,7 +54,11 @@ export interface Project {
   total_budget?: number | null;
   status: ProjectStatus;
   total_planned_amount: number;
+  realized_amount?: number;
+  progress_percentage?: number;
+  is_completed?: boolean;
   items_count: number;
+  archived_at?: string | null;
   created_at: string;
   updated_at: string;
 }

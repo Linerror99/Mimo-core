@@ -6,12 +6,12 @@ la simulation What-If sans impact sur la timeline officielle,
 et la validation (commit) des transactions.
 """
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Dict, List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -43,25 +43,50 @@ class ProjectService:
     @staticmethod
     async def list_projects(
         db: AsyncSession,
-        household_id: str
+        household_id: str,
+        include_archived: bool = False,
     ) -> List[ProjectResponse]:
-        """Lister tous les projets d'un foyer avec agrégats"""
+        """Lister les projets d'un foyer avec dépenses prévues et réalisées (sans N+1)."""
+        realized_case = case(
+            (
+                and_(
+                    Transaction.id.is_not(None),
+                    Transaction.deleted_at.is_(None),
+                    Transaction.state == TransactionState.REALIZED,
+                ),
+                func.abs(ProjectItem.amount),
+            ),
+            else_=0,
+        )
+
         query = (
             select(
                 Project,
                 func.coalesce(func.sum(ProjectItem.amount), 0).label("total_planned_amount"),
-                func.count(ProjectItem.id).label("items_count")
+                func.coalesce(func.sum(realized_case), 0).label("realized_amount"),
+                func.count(ProjectItem.id).label("items_count"),
             )
             .outerjoin(ProjectItem, Project.id == ProjectItem.project_id)
+            .outerjoin(Transaction, ProjectItem.transaction_id == Transaction.id)
             .where(Project.household_id == household_id)
-            .group_by(Project.id)
-            .order_by(Project.created_at.desc())
         )
+        if not include_archived:
+            query = query.where(Project.archived_at.is_(None))
+
+        query = query.group_by(Project.id).order_by(Project.created_at.desc())
         result = await db.execute(query)
         rows = result.all()
 
         projects = []
-        for project, total_planned, items_count in rows:
+        for project, total_planned, realized_amt, items_count in rows:
+            planned_dec = Decimal(str(total_planned))
+            realized_dec = Decimal(str(realized_amt))
+            pct = (
+                min(100.0, round(float(realized_dec) / float(planned_dec) * 100.0, 1))
+                if planned_dec > 0
+                else 0.0
+            )
+            is_done = planned_dec > 0 and realized_dec >= planned_dec
             p_dict = {
                 "id": project.id,
                 "household_id": project.household_id,
@@ -74,8 +99,12 @@ class ProjectService:
                 "target_end_date": project.target_end_date,
                 "total_budget": project.total_budget,
                 "status": project.status,
-                "total_planned_amount": Decimal(str(total_planned)),
+                "total_planned_amount": planned_dec,
+                "realized_amount": realized_dec,
+                "progress_percentage": pct,
+                "is_completed": is_done,
                 "items_count": int(items_count),
+                "archived_at": project.archived_at,
                 "created_at": project.created_at,
                 "updated_at": project.updated_at,
             }
@@ -119,8 +148,13 @@ class ProjectService:
 
         items_resp = []
         total_planned = Decimal("0")
+        realized_amount = Decimal("0")
         for item in project.items:
-            total_planned += Decimal(str(item.amount))
+            amt = Decimal(str(item.amount))
+            total_planned += amt
+            tx_state = tx_state_map.get(item.transaction_id) if item.transaction_id else None
+            if tx_state == TransactionState.REALIZED:
+                realized_amount += abs(amt)
             items_resp.append(
                 ProjectItemResponse(
                     id=item.id,
@@ -132,7 +166,7 @@ class ProjectService:
                     category_id=item.category_id,
                     owner_user_id=item.owner_user_id,
                     transaction_id=item.transaction_id,
-                    transaction_state=tx_state_map.get(item.transaction_id) if item.transaction_id else None,
+                    transaction_state=tx_state,
                     notes=item.notes,
                     created_at=item.created_at,
                     updated_at=item.updated_at,
@@ -141,6 +175,13 @@ class ProjectService:
                     owner_name=f"{item.owner_user.first_name} {item.owner_user.last_name}".strip() if item.owner_user else None,
                 )
             )
+
+        pct = (
+            min(100.0, round(float(realized_amount) / float(total_planned) * 100.0, 1))
+            if total_planned > 0
+            else 0.0
+        )
+        is_done = total_planned > 0 and realized_amount >= total_planned
 
         return ProjectDetailResponse(
             id=project.id,
@@ -155,11 +196,66 @@ class ProjectService:
             total_budget=project.total_budget,
             status=project.status,
             total_planned_amount=total_planned,
+            realized_amount=realized_amount,
+            progress_percentage=pct,
+            is_completed=is_done,
             items_count=len(project.items),
+            archived_at=project.archived_at,
             created_at=project.created_at,
             updated_at=project.updated_at,
             items=items_resp,
         )
+
+    @staticmethod
+    async def archive_project(
+        db: AsyncSession,
+        project_id: str,
+        household_id: str,
+    ) -> ProjectDetailResponse:
+        """Archiver un projet terminé (uniquement si 100 % des dépenses prévues sont réalisées)."""
+        detail = await ProjectService.get_project_detail(db, project_id, household_id)
+        if not detail.is_completed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Seuls les projets terminés à 100 % peuvent être archivés.",
+            )
+
+        res = await db.execute(
+            select(Project).where(
+                Project.id == project_id,
+                Project.household_id == household_id,
+            )
+        )
+        project = res.scalar_one()
+        project.archived_at = datetime.utcnow()
+        project.status = ProjectStatus.COMPLETED
+        await db.commit()
+        return await ProjectService.get_project_detail(db, project_id, household_id)
+
+    @staticmethod
+    async def unarchive_project(
+        db: AsyncSession,
+        project_id: str,
+        household_id: str,
+    ) -> ProjectDetailResponse:
+        """Désarchiver un projet pour le remettre dans les projets actifs."""
+        res = await db.execute(
+            select(Project).where(
+                Project.id == project_id,
+                Project.household_id == household_id,
+            )
+        )
+        project = res.scalar_one_or_none()
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Projet introuvable",
+            )
+        project.archived_at = None
+        if project.status == ProjectStatus.COMPLETED:
+            project.status = ProjectStatus.COMMITTED
+        await db.commit()
+        return await ProjectService.get_project_detail(db, project_id, household_id)
 
     @staticmethod
     async def create_project(
