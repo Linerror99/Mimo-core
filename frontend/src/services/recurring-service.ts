@@ -4,6 +4,7 @@ import type {
   RecurringTemplateCreate,
   RecurringTemplateUpdate,
 } from "@/types/recurring-template";
+import type { Transaction } from "@/types/transaction";
 
 export interface BulkCancelPayload {
   start_date: string;
@@ -14,6 +15,14 @@ export interface BulkUpdatePayload {
   start_date: string;
   end_date: string;
   amount: number;
+}
+
+export interface BulkOccurrencesUpdatePayload {
+  transaction_ids: string[];
+  amount?: number;
+  description?: string;
+  account_id?: string;
+  category_id?: string;
 }
 
 export const recurringService = {
@@ -71,5 +80,37 @@ export const recurringService = {
       method: "POST",
       body: payload,
     });
+  },
+
+  async listOccurrences(id: string): Promise<Transaction[]> {
+    return apiRequest<Transaction[]>(
+      `/recurring-templates/${id}/occurrences`
+    );
+  },
+
+  async bulkUpdateOccurrences(
+    id: string,
+    payload: BulkOccurrencesUpdatePayload
+  ): Promise<{ message: string; updated_count: number }> {
+    return apiRequest<{ message: string; updated_count: number }>(
+      `/recurring-templates/${id}/occurrences/bulk-update`,
+      {
+        method: "POST",
+        body: payload,
+      }
+    );
+  },
+
+  async bulkDeleteOccurrences(
+    id: string,
+    transactionIds: string[]
+  ): Promise<{ message: string; deleted_count: number }> {
+    return apiRequest<{ message: string; deleted_count: number }>(
+      `/recurring-templates/${id}/occurrences/bulk-delete`,
+      {
+        method: "POST",
+        body: { transaction_ids: transactionIds },
+      }
+    );
   },
 };

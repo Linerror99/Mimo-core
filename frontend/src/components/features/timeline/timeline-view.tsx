@@ -14,6 +14,8 @@ import {
   Copy,
   Download,
   Edit3,
+  GitMerge,
+  Landmark,
   Layers,
   List,
   Plus,
@@ -22,6 +24,7 @@ import {
   SlidersHorizontal,
   Target,
   Trash2,
+  Unlink,
   X,
 } from "lucide-react";
 import { ActionMenu } from "@/components/ui/action-menu";
@@ -34,6 +37,8 @@ import { Modal } from "@/components/ui/modal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AmountDisplay } from "@/components/shared/amount-display";
 import { ValidationModal } from "@/components/features/timeline/validation-modal";
+import { TemplateOccurrencesModal } from "@/components/features/timeline/template-occurrences-modal";
+import type { BulkOccurrencesUpdatePayload } from "@/services/recurring-service";
 import {
   cn,
   formatDateFr,
@@ -150,7 +155,21 @@ interface TimelineViewProps {
     id: string,
     payload: { start_date: string; end_date: string }
   ) => Promise<void> | void;
+  onLoadTemplateOccurrences?: (templateId: string) => Promise<Transaction[]>;
+  onBulkUpdateTemplateOccurrences?: (
+    templateId: string,
+    payload: BulkOccurrencesUpdatePayload
+  ) => Promise<void> | void;
+  onBulkDeleteTemplateOccurrences?: (
+    templateId: string,
+    transactionIds: string[]
+  ) => Promise<void> | void;
   onDeleteTemplate: (id: string) => Promise<void> | void;
+  onMergeBankTransaction?: (
+    importedTxId: string,
+    targetTxId: string
+  ) => Promise<void> | void;
+  onUnlinkBankTransaction?: (txId: string) => Promise<void> | void;
   onExportPdf?: () => Promise<void> | void;
   defaultOpenCreate?: boolean;
   initialAccountFilter?: string;
@@ -219,7 +238,12 @@ export function TimelineView({
   onUpdateTemplate,
   onBulkUpdateTemplate,
   onBulkCancelTemplate,
+  onLoadTemplateOccurrences,
+  onBulkUpdateTemplateOccurrences,
+  onBulkDeleteTemplateOccurrences,
   onDeleteTemplate,
+  onMergeBankTransaction,
+  onUnlinkBankTransaction,
   onExportPdf,
   defaultOpenCreate = false,
   initialAccountFilter = "ALL",
@@ -254,8 +278,20 @@ export function TimelineView({
   const [tplApplyToFuture, setTplApplyToFuture] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkCategoryId, setBulkCategoryId] = useState("");
+  const [bulkTxAmount, setBulkTxAmount] = useState("");
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [inspectingTpl, setInspectingTpl] = useState<RecurringTemplate | null>(
+    null
+  );
+  const [bulkPeriodError, setBulkPeriodError] = useState<string | null>(null);
+  const [tplSearch, setTplSearch] = useState("");
+  const [tplTypeFilter, setTplTypeFilter] = useState<TransactionType | "ALL">(
+    "ALL"
+  );
+  const [tplFreqFilter, setTplFreqFilter] = useState<TemplateFrequency | "ALL">(
+    "ALL"
+  );
 
   useEffect(() => {
     setAccountFilter(initialAccountFilter || "ALL");
@@ -344,6 +380,12 @@ export function TimelineView({
 
   // Validation / Postpone Modal
   const [validatingTx, setValidatingTx] = useState<Transaction | null>(null);
+
+  // Merge imported bank transaction into existing planned transaction modal
+  const [mergingTx, setMergingTx] = useState<Transaction | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string>("");
+  const [mergeSearch, setMergeSearch] = useState("");
+  const [mergingBusy, setMergingBusy] = useState(false);
 
   // Bulk Action Modal on Recurring Template
   const [bulkTpl, setBulkTpl] = useState<RecurringTemplate | null>(null);
@@ -645,7 +687,7 @@ export function TimelineView({
     const numericAmount = Number.parseFloat(amount);
     if (!description.trim() || !accountId || Number.isNaN(numericAmount)) return;
     const signedTxAmount =
-      txType === "EXPENSE"
+      txType === "EXPENSE" || txType === "TRANSFER"
         ? -Math.abs(numericAmount)
         : Math.abs(numericAmount);
     setSubmitting(true);
@@ -735,10 +777,18 @@ export function TimelineView({
   };
 
   const openBulkModal = (tpl: RecurringTemplate) => {
+    const todayIso = getTodayIso();
+    const defaultEnd = `${new Date().getFullYear() + 1}-12-31`;
     setBulkTpl(tpl);
     setBulkMode("update");
-    setBulkStart(getTodayIso());
+    setBulkStart(todayIso);
+    setBulkEnd(
+      tpl.end_date && tpl.end_date.slice(0, 10) >= todayIso
+        ? tpl.end_date.slice(0, 10)
+        : defaultEnd
+    );
     setBulkAmount(String(Math.abs(Number(tpl.amount))));
+    setBulkPeriodError(null);
   };
 
   const handleSubmitTemplate = async (e: React.FormEvent) => {
@@ -814,17 +864,26 @@ export function TimelineView({
   const handleSubmitBulk = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bulkTpl) return;
+    if (!bulkStart || !bulkEnd || bulkEnd < bulkStart) {
+      setBulkPeriodError(
+        "La date de fin doit être postérieure ou égale à la date de début."
+      );
+      return;
+    }
+    setBulkPeriodError(null);
     setSubmitting(true);
     try {
       if (bulkMode === "update" && onBulkUpdateTemplate) {
         const parsed = Number.parseFloat(bulkAmount);
-        if (Number.isNaN(parsed) || parsed <= 0) return;
-        const signedBulkAmount =
-          bulkTpl.type === "EXPENSE" ? -Math.abs(parsed) : Math.abs(parsed);
+        if (Number.isNaN(parsed) || parsed <= 0) {
+          setBulkPeriodError("Veuillez saisir un montant strictement positif.");
+          return;
+        }
+        // Le backend normalise le signe selon le type (EXPENSE/TRANSFER -> négatif, INCOME -> positif)
         await onBulkUpdateTemplate(bulkTpl.id, {
           start_date: bulkStart,
           end_date: bulkEnd,
-          amount: signedBulkAmount,
+          amount: Math.abs(parsed),
         });
       } else if (bulkMode === "cancel" && onBulkCancelTemplate) {
         await onBulkCancelTemplate(bulkTpl.id, {
@@ -1453,6 +1512,50 @@ export function TimelineView({
                     )}
                   </div>
                 )}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    aria-label="Nouveau montant pour le lot"
+                    value={bulkTxAmount}
+                    onChange={(e) => setBulkTxAmount(e.target.value)}
+                    placeholder="Montant (€)..."
+                    className="h-8 w-28 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs dark:border-zinc-700 dark:bg-[#121215]"
+                  />
+                  {bulkTxAmount.trim() !== "" && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={bulkBusy}
+                      onClick={async () => {
+                        const parsed = Number.parseFloat(bulkTxAmount);
+                        if (Number.isNaN(parsed) || parsed <= 0) return;
+                        setBulkBusy(true);
+                        try {
+                          const byId = new Map(
+                            filteredTransactions.map((t) => [t.id, t])
+                          );
+                          for (const id of selectedIds) {
+                            const tx = byId.get(id);
+                            const signed =
+                              tx &&
+                              (tx.type === "EXPENSE" || tx.type === "TRANSFER")
+                                ? -Math.abs(parsed)
+                                : Math.abs(parsed);
+                            await onUpdateTransaction(id, { amount: signed });
+                          }
+                          setBulkTxAmount("");
+                          setSelectedIds([]);
+                        } finally {
+                          setBulkBusy(false);
+                        }
+                      }}
+                    >
+                      Appliquer €
+                    </Button>
+                  )}
+                </div>
                 <Button
                   size="sm"
                   variant="danger-outline"
@@ -2011,6 +2114,31 @@ export function TimelineView({
                                           </Badge>
                                         </Link>
                                       )}
+                                      {(tx.import_source === "open_banking" ||
+                                        Boolean(tx.external_transaction_id) ||
+                                        Boolean(
+                                          tx.destination_external_transaction_id
+                                        )) && (
+                                        <Badge
+                                          variant="info"
+                                          title={
+                                            tx.type === "TRANSFER"
+                                              ? tx.external_transaction_id &&
+                                                tx.destination_external_transaction_id
+                                                ? "Virement synchronisé sur les 2 banques (source et destination)"
+                                                : "Virement synchronisé sur 1 banque sur 2 (vous pouvez encore fusionner l'autre banque)"
+                                              : "Opération synchronisée par Open Banking"
+                                          }
+                                        >
+                                          <Landmark className="h-3 w-3" />
+                                          {tx.type === "TRANSFER"
+                                            ? tx.external_transaction_id &&
+                                              tx.destination_external_transaction_id
+                                              ? "Banque 2/2"
+                                              : "Banque 1/2"
+                                            : "Banque"}
+                                        </Badge>
+                                      )}
                                     </div>
                                     {catLabel && (
                                       <p className="text-xs text-slate-500 dark:text-zinc-400">
@@ -2075,6 +2203,59 @@ export function TimelineView({
                                                 },
                                               ]
                                             : []),
+                                          ...(onMergeBankTransaction &&
+                                          (tx.import_source === "open_banking" ||
+                                            Boolean(
+                                              tx.external_transaction_id
+                                            ) ||
+                                            Boolean(
+                                              tx.destination_external_transaction_id
+                                            )) &&
+                                          !(
+                                            tx.type === "TRANSFER" &&
+                                            Boolean(
+                                              tx.external_transaction_id
+                                            ) &&
+                                            Boolean(
+                                              tx.destination_external_transaction_id
+                                            )
+                                          )
+                                            ? [
+                                                {
+                                                  label:
+                                                    "Fusionner avec une opération prévue",
+                                                  icon: (
+                                                    <GitMerge className="h-3.5 w-3.5" />
+                                                  ),
+                                                  onClick: () => {
+                                                    setMergingTx(tx);
+                                                    setMergeTargetId("");
+                                                    setMergeSearch("");
+                                                  },
+                                                },
+                                              ]
+                                            : []),
+                                          ...(onUnlinkBankTransaction &&
+                                          (tx.import_source === "open_banking" ||
+                                            Boolean(
+                                              tx.external_transaction_id
+                                            ) ||
+                                            Boolean(
+                                              tx.destination_external_transaction_id
+                                            ))
+                                            ? [
+                                                {
+                                                  label: "Délier de la banque",
+                                                  icon: (
+                                                    <Unlink className="h-3.5 w-3.5" />
+                                                  ),
+                                                  onClick: () =>
+                                                    onUnlinkBankTransaction(
+                                                      tx.id
+                                                    ),
+                                                },
+                                              ]
+                                            : []),
                                           {
                                             label: "Modifier",
                                             icon: (
@@ -2117,6 +2298,81 @@ export function TimelineView({
       ) : (
         /* Recurring Templates List */
         <div className="space-y-4">
+          {templates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full min-w-[200px] flex-1 sm:w-auto">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={tplSearch}
+                  onChange={(e) => setTplSearch(e.target.value)}
+                  placeholder="Rechercher une récurrence (nom, montant, compte, catégorie)..."
+                  aria-label="Rechercher une récurrence"
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-sm dark:border-zinc-800 dark:bg-[#121215]"
+                />
+                {tplSearch && (
+                  <button
+                    type="button"
+                    aria-label="Effacer la recherche récurrences"
+                    onClick={() => setTplSearch("")}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="Filtrer les récurrences par type"
+                value={tplTypeFilter}
+                onChange={(e) =>
+                  setTplTypeFilter(e.target.value as TransactionType | "ALL")
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium dark:border-zinc-800 dark:bg-[#121215]"
+              >
+                <option value="ALL">Tous les types</option>
+                <option value="EXPENSE">Dépenses</option>
+                <option value="INCOME">Revenus</option>
+                <option value="TRANSFER">Virements</option>
+              </select>
+
+              <select
+                aria-label="Filtrer les récurrences par fréquence"
+                value={tplFreqFilter}
+                onChange={(e) =>
+                  setTplFreqFilter(e.target.value as TemplateFrequency | "ALL")
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium dark:border-zinc-800 dark:bg-[#121215]"
+              >
+                <option value="ALL">Toutes fréquences</option>
+                {(
+                  Object.keys(TEMPLATE_FREQUENCY_LABELS) as TemplateFrequency[]
+                ).map((f) => (
+                  <option key={f} value={f}>
+                    {TEMPLATE_FREQUENCY_LABELS[f]}
+                  </option>
+                ))}
+              </select>
+
+              {(tplSearch.trim() !== "" ||
+                tplTypeFilter !== "ALL" ||
+                tplFreqFilter !== "ALL") && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setTplSearch("");
+                    setTplTypeFilter("ALL");
+                    setTplFreqFilter("ALL");
+                  }}
+                >
+                  Réinitialiser
+                </Button>
+              )}
+            </div>
+          )}
+
           {templates.length === 0 ? (
             <EmptyState
               icon={<Repeat className="h-5 w-5" />}
@@ -2129,78 +2385,170 @@ export function TimelineView({
                 </Button>
               }
             />
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {templates.map((tpl) => (
-                <Card key={tpl.id}>
-                  <CardContent className="flex items-center justify-between gap-3 p-4">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                          {tpl.name}
+          ) : (() => {
+            const q = tplSearch.trim().toLowerCase();
+            const qNorm = q.replace(",", ".");
+            const accountsById = new Map(accounts.map((a) => [a.id, a.name]));
+            const categoriesById = new Map(
+              categories.map((c) => [c.id, c.name])
+            );
+            const filteredTemplates = templates.filter((tpl) => {
+              if (tplTypeFilter !== "ALL" && tpl.type !== tplTypeFilter) {
+                return false;
+              }
+              if (tplFreqFilter !== "ALL" && tpl.frequency !== tplFreqFilter) {
+                return false;
+              }
+              if (!q) return true;
+              const amtAbs = Math.abs(Number(tpl.amount));
+              const amtDot = amtAbs.toFixed(2);
+              const amtComma = amtDot.replace(".", ",");
+              const accName = (
+                accountsById.get(tpl.account_id) ?? ""
+              ).toLowerCase();
+              const catName = tpl.category_id
+                ? (categoriesById.get(tpl.category_id) ?? "").toLowerCase()
+                : "";
+              const freqLabel = (
+                TEMPLATE_FREQUENCY_LABELS[tpl.frequency] ?? ""
+              ).toLowerCase();
+              return (
+                tpl.name.toLowerCase().includes(q) ||
+                (tpl.description ?? "").toLowerCase().includes(q) ||
+                amtDot.includes(qNorm) ||
+                amtComma.includes(q) ||
+                String(amtAbs).includes(qNorm) ||
+                accName.includes(q) ||
+                catName.includes(q) ||
+                freqLabel.includes(q)
+              );
+            });
+
+            if (filteredTemplates.length === 0) {
+              return (
+                <EmptyState
+                  icon={<Search className="h-5 w-5" />}
+                  title="Aucune récurrence trouvée"
+                  description="Essayez un autre mot-clé, montant ou réinitialisez les filtres."
+                  action={
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setTplSearch("");
+                        setTplTypeFilter("ALL");
+                        setTplFreqFilter("ALL");
+                      }}
+                    >
+                      Réinitialiser les filtres
+                    </Button>
+                  }
+                />
+              );
+            }
+
+            return (
+              <>
+                {(q || tplTypeFilter !== "ALL" || tplFreqFilter !== "ALL") && (
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    {filteredTemplates.length} récurrence(s) sur{" "}
+                    {templates.length}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {filteredTemplates.map((tpl) => {
+                const occCount = (allTransactions ?? transactions).filter(
+                  (t) => !t.deleted_at && t.recurring_template_id === tpl.id
+                ).length;
+                return (
+                  <Card
+                    key={tpl.id}
+                    className="transition-colors hover:border-violet-400/60 dark:hover:border-violet-500/50"
+                  >
+                    <CardContent className="flex items-center justify-between gap-3 p-4">
+                      <button
+                        type="button"
+                        onClick={() => setInspectingTpl(tpl)}
+                        className="min-w-0 flex-1 text-left focus:outline-none"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                            {tpl.name}
+                          </p>
+                          <Badge variant="info">
+                            {TEMPLATE_FREQUENCY_LABELS[tpl.frequency]}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                          Début : {formatDateFr(tpl.start_date)}
+                          {tpl.day_of_month ? ` · Jour ${tpl.day_of_month}` : ""}
+                          {tpl.frequency === "WEEKLY" && tpl.day_of_week !== null
+                            ? ` · ${WEEKDAYS[tpl.day_of_week]?.label ?? ""}`
+                            : ""}
+                          {tpl.frequency === "CUSTOM" && tpl.custom_days
+                            ? ` · Tous les ${tpl.custom_days} j`
+                            : ""}
                         </p>
-                        <Badge variant="info">
-                          {TEMPLATE_FREQUENCY_LABELS[tpl.frequency]}
-                        </Badge>
+                        <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                          Voir les occurrences
+                          {occCount > 0 ? ` (${occCount})` : ""}
+                          <ChevronRight className="h-3 w-3" />
+                        </p>
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <AmountDisplay
+                          amount={
+                            tpl.type === "EXPENSE" || tpl.type === "TRANSFER"
+                              ? -Math.abs(Number(tpl.amount))
+                              : Math.abs(Number(tpl.amount))
+                          }
+                          signed={tpl.type !== "TRANSFER"}
+                          colored={tpl.type !== "TRANSFER"}
+                          className="mr-1.5 text-sm font-semibold"
+                        />
+                        <ActionMenu
+                          ariaLabel={`Actions pour ${tpl.name}`}
+                          items={[
+                            {
+                              label: "Voir les occurrences",
+                              icon: <List className="h-3.5 w-3.5" />,
+                              onClick: () => setInspectingTpl(tpl),
+                            },
+                            ...(onUpdateTemplate
+                              ? [
+                                  {
+                                    label: "Modifier le modèle",
+                                    icon: <Edit3 className="h-3.5 w-3.5" />,
+                                    onClick: () => openEditTemplate(tpl),
+                                  },
+                                ]
+                              : []),
+                            ...(onBulkUpdateTemplate || onBulkCancelTemplate
+                              ? [
+                                  {
+                                    label: "Actions en masse",
+                                    icon: <Layers className="h-3.5 w-3.5" />,
+                                    onClick: () => openBulkModal(tpl),
+                                  },
+                                ]
+                              : []),
+                            {
+                              label: "Supprimer le modèle",
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              variant: "danger",
+                              dividerBefore: true,
+                              onClick: () => setTplToDelete(tpl),
+                            },
+                          ]}
+                        />
                       </div>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-                        Début : {formatDateFr(tpl.start_date)}
-                        {tpl.day_of_month ? ` · Jour ${tpl.day_of_month}` : ""}
-                        {tpl.frequency === "WEEKLY" && tpl.day_of_week !== null
-                          ? ` · ${WEEKDAYS[tpl.day_of_week]?.label ?? ""}`
-                          : ""}
-                        {tpl.frequency === "CUSTOM" && tpl.custom_days
-                          ? ` · Tous les ${tpl.custom_days} j`
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <AmountDisplay
-                        amount={
-                          tpl.type === "EXPENSE"
-                            ? -Math.abs(Number(tpl.amount))
-                            : Math.abs(Number(tpl.amount))
-                        }
-                        signed
-                        colored
-                        className="mr-1.5 text-sm font-semibold"
-                      />
-                      <ActionMenu
-                        ariaLabel={`Actions pour ${tpl.name}`}
-                        items={[
-                          ...(onUpdateTemplate
-                            ? [
-                                {
-                                  label: "Modifier le modèle",
-                                  icon: <Edit3 className="h-3.5 w-3.5" />,
-                                  onClick: () => openEditTemplate(tpl),
-                                },
-                              ]
-                            : []),
-                          ...(onBulkUpdateTemplate || onBulkCancelTemplate
-                            ? [
-                                {
-                                  label: "Actions en masse",
-                                  icon: <Layers className="h-3.5 w-3.5" />,
-                                  onClick: () => openBulkModal(tpl),
-                                },
-                              ]
-                            : []),
-                          {
-                            label: "Supprimer le modèle",
-                            icon: <Trash2 className="h-3.5 w-3.5" />,
-                            variant: "danger",
-                            dividerBefore: true,
-                            onClick: () => setTplToDelete(tpl),
-                          },
-                        ]}
-                      />
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -2754,6 +3102,14 @@ export function TimelineView({
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleSubmitBulk} className="space-y-4">
+          {bulkPeriodError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {bulkPeriodError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
             <button
               type="button"
@@ -2858,6 +3214,19 @@ export function TimelineView({
         </form>
       </Modal>
 
+      {/* Recurring Template Occurrences Inspector Modal */}
+      <TemplateOccurrencesModal
+        template={inspectingTpl}
+        onClose={() => setInspectingTpl(null)}
+        fallbackTransactions={allTransactions ?? transactions}
+        accounts={accounts}
+        categories={categories}
+        onLoadOccurrences={onLoadTemplateOccurrences}
+        onBulkUpdateOccurrences={onBulkUpdateTemplateOccurrences}
+        onBulkDeleteOccurrences={onBulkDeleteTemplateOccurrences}
+        onEditSingleOccurrence={(tx) => openEditTx(tx)}
+      />
+
       {/* Validation / Adjust / Postpone Modal */}
       <ValidationModal
         transaction={validatingTx}
@@ -2866,6 +3235,303 @@ export function TimelineView({
         onPostpone={onPostponeTransaction}
         onCancelTransaction={onCancelTransaction}
       />
+
+      {/* Merge Bank Transaction into Planned Transaction Modal */}
+      <Modal
+        open={Boolean(mergingTx)}
+        onClose={() => setMergingTx(null)}
+        title="Fusionner avec une opération déjà prévue"
+        description="Reliez cette écriture bancaire à une opération existante (ex. salaire ou échéance arrivée plus tôt ou avec un montant différent)."
+        maxWidthClass="max-w-lg"
+      >
+        {mergingTx &&
+          (() => {
+            const byId = new Map<string, Transaction>();
+            for (const t of allTransactions ?? []) {
+              byId.set(t.id, t);
+            }
+            for (const t of transactions) {
+              byId.set(t.id, t);
+            }
+            const accountsById = new Map(accounts.map((a) => [a.id, a]));
+            const pool = Array.from(byId.values());
+            const q = mergeSearch.trim().toLowerCase();
+            const qNormalized = q.replace(",", ".");
+            const mergingAbs = Math.abs(Number(mergingTx.amount));
+            const mergingDateMs = new Date(
+              `${mergingTx.transaction_date}T00:00:00`
+            ).getTime();
+
+            const getDaysDiff = (isoDate: string) => {
+              const ms = new Date(`${isoDate}T00:00:00`).getTime();
+              return Math.round(Math.abs(ms - mergingDateMs) / 86_400_000);
+            };
+
+            const isInterbankPair = (t: Transaction) =>
+              t.account_id !== mergingTx.account_id &&
+              ((mergingTx.type === "EXPENSE" && t.type === "INCOME") ||
+                (mergingTx.type === "INCOME" && t.type === "EXPENSE"));
+
+            const isCompatibleTarget = (t: Transaction) => {
+              // 1. Virement interne existant (accepte 2 jambes : source + destination)
+              if (t.type === "TRANSFER") {
+                if (mergingTx.type === "EXPENSE") {
+                  return (
+                    !t.external_transaction_id &&
+                    t.destination_account_id !== mergingTx.account_id
+                  );
+                }
+                if (mergingTx.type === "INCOME") {
+                  return (
+                    !t.destination_external_transaction_id &&
+                    (t.destination_account_id === mergingTx.account_id ||
+                      t.account_id !== mergingTx.account_id)
+                  );
+                }
+                return false;
+              }
+              // 2. Paire de virement inter-banques (débit SG + crédit BNP) -> conversion en 1 TRANSFER 2/2
+              if (isInterbankPair(t)) {
+                return true;
+              }
+              // 3. Fusion classique même type sur opération non encore liée
+              return t.type === mergingTx.type && !t.external_transaction_id;
+            };
+
+            const scoreCandidate = (t: Transaction) => {
+              const daysDiff = getDaysDiff(t.transaction_date);
+              const sameAmount =
+                Math.abs(Math.abs(Number(t.amount)) - mergingAbs) < 0.005;
+              const sameAccount =
+                t.account_id === mergingTx.account_id ||
+                t.destination_account_id === mergingTx.account_id;
+              const interbank = isInterbankPair(t);
+              const isPlanned = t.state !== "REALIZED";
+
+              let tier = 5;
+              if (sameAmount && (sameAccount || interbank) && daysDiff <= 7) {
+                tier = 0;
+              } else if (sameAmount && daysDiff <= 15) {
+                tier = 1;
+              } else if (isPlanned && sameAccount && daysDiff <= 35) {
+                tier = 2;
+              } else if (sameAccount && daysDiff <= 14) {
+                tier = 3;
+              } else if (isPlanned) {
+                tier = 4;
+              }
+
+              return {
+                tier,
+                plannedRank: isPlanned ? 0 : 1,
+                daysDiff,
+                isProbable: tier === 0,
+                isInterbank: interbank,
+              };
+            };
+
+            const candidates = pool
+              .filter(
+                (t) =>
+                  !t.deleted_at &&
+                  t.id !== mergingTx.id &&
+                  isCompatibleTarget(t)
+              )
+              .filter((t) => {
+                if (!q) return true;
+                const [y, m, d] = t.transaction_date.split("-");
+                const frNumericDate = d && m && y ? `${d}/${m}/${y}` : "";
+                const frShortDate = d && m ? `${d}/${m}` : "";
+                const amountAbs = Math.abs(Number(t.amount));
+                const amountDot = amountAbs.toFixed(2);
+                const amountComma = amountDot.replace(".", ",");
+                const amountRaw = String(amountAbs);
+                const accName = (
+                  accountsById.get(t.account_id)?.name ?? ""
+                ).toLowerCase();
+                const destAccName = t.destination_account_id
+                  ? (
+                      accountsById.get(t.destination_account_id)?.name ?? ""
+                    ).toLowerCase()
+                  : "";
+                return (
+                  t.description.toLowerCase().includes(q) ||
+                  t.transaction_date.includes(q) ||
+                  frNumericDate.includes(q) ||
+                  frShortDate.includes(q) ||
+                  formatDateFr(t.transaction_date).toLowerCase().includes(q) ||
+                  amountDot.includes(qNormalized) ||
+                  amountComma.includes(q) ||
+                  amountRaw.includes(qNormalized) ||
+                  accName.includes(q) ||
+                  destAccName.includes(q)
+                );
+              })
+              .map((t) => ({ tx: t, score: scoreCandidate(t) }))
+              .sort((a, b) => {
+                if (a.score.tier !== b.score.tier) {
+                  return a.score.tier - b.score.tier;
+                }
+                if (a.score.daysDiff !== b.score.daysDiff) {
+                  return a.score.daysDiff - b.score.daysDiff;
+                }
+                if (a.score.plannedRank !== b.score.plannedRank) {
+                  return a.score.plannedRank - b.score.plannedRank;
+                }
+                return b.tx.transaction_date.localeCompare(
+                  a.tx.transaction_date
+                );
+              })
+              .slice(0, 50);
+
+            return (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-violet-500/25 bg-violet-500/[0.05] p-3.5 text-xs">
+                  <p className="font-semibold text-slate-900 dark:text-zinc-100">
+                    Écriture bancaire (référence) : {mergingTx.description}
+                  </p>
+                  <p className="mt-1 text-slate-600 dark:text-zinc-400">
+                    Date banque :{" "}
+                    <strong>{formatDateFr(mergingTx.transaction_date)}</strong>{" "}
+                    · Montant banque :{" "}
+                    <AmountDisplay
+                      amount={
+                        mergingTx.type === "EXPENSE"
+                          ? -Math.abs(Number(mergingTx.amount))
+                          : Math.abs(Number(mergingTx.amount))
+                      }
+                      signed
+                      colored
+                      className="font-semibold"
+                    />
+                  </p>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={mergeSearch}
+                    onChange={(e) => setMergeSearch(e.target.value)}
+                    placeholder="Rechercher par libellé, montant (ex. 95) ou date (ex. 19/11)..."
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs dark:border-zinc-800 dark:bg-[#121215]"
+                  />
+                </div>
+
+                {candidates.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+                    Aucune opération compatible trouvée à fusionner.
+                  </p>
+                ) : (
+                  <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-zinc-800 dark:border-zinc-800">
+                    {candidates.map(({ tx: cand, score }) => {
+                      const selected = mergeTargetId === cand.id;
+                      const candAccountName = accountsById.get(
+                        cand.account_id
+                      )?.name;
+                      const signedCandAmount =
+                        cand.type === "EXPENSE" ||
+                        (cand.type === "TRANSFER" &&
+                          cand.account_id === mergingTx.account_id)
+                          ? -Math.abs(Number(cand.amount))
+                          : Math.abs(Number(cand.amount));
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => setMergeTargetId(cand.id)}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors",
+                            selected
+                              ? "bg-violet-500/10 ring-1 ring-inset ring-violet-500/40"
+                              : "hover:bg-slate-50 dark:hover:bg-zinc-900"
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-semibold text-slate-900 dark:text-zinc-100">
+                                {cand.description}
+                              </span>
+                              <Badge variant={stateBadgeVariant(cand.state)}>
+                                {TRANSACTION_STATE_LABELS[cand.state]}
+                              </Badge>
+                              {cand.type === "TRANSFER" && (
+                                <Badge variant="neutral">
+                                  {cand.external_transaction_id ||
+                                  cand.destination_external_transaction_id
+                                    ? "Virement (1/2 lié)"
+                                    : "Virement"}
+                                </Badge>
+                              )}
+                              {score.isInterbank && (
+                                <Badge variant="warning">
+                                  Virement inter-banques
+                                </Badge>
+                              )}
+                              {score.isProbable && (
+                                <Badge variant="info">
+                                  Correspondance probable
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                              {cand.state === "REALIZED" ? "Le" : "Prévue le"}{" "}
+                              {formatDateFr(cand.transaction_date)}
+                              {candAccountName ? ` · ${candAccountName}` : ""}
+                            </p>
+                          </div>
+                          <AmountDisplay
+                            amount={signedCandAmount}
+                            signed={cand.type !== "TRANSFER"}
+                            className="shrink-0 font-semibold text-slate-700 dark:text-zinc-200"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  L&apos;opération sélectionnée sera mise à jour avec le{" "}
+                  <strong>montant exact de la banque</strong> et sa{" "}
+                  <strong>date réelle</strong>, passera en{" "}
+                  <strong>Réalisée</strong>, conservera ses liens (récurrence,
+                  projet, objectif), et le doublon importé sera supprimé.
+                </p>
+
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setMergingTx(null)}
+                  >
+                    Annuler
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={!mergeTargetId || mergingBusy}
+                    onClick={async () => {
+                      if (!mergeTargetId || !onMergeBankTransaction) return;
+                      setMergingBusy(true);
+                      try {
+                        await onMergeBankTransaction(
+                          mergingTx.id,
+                          mergeTargetId
+                        );
+                        setMergingTx(null);
+                      } finally {
+                        setMergingBusy(false);
+                      }
+                    }}
+                  >
+                    <GitMerge className="h-3.5 w-3.5" />
+                    {mergingBusy ? "Fusion..." : "Fusionner et valider"}
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+      </Modal>
 
       {/* Delete Confirmations */}
       <ConfirmDialog

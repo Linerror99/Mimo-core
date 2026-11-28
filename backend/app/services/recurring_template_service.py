@@ -236,7 +236,7 @@ class RecurringTemplateService:
             tx_type_val = template.type.value if hasattr(template.type, "value") else str(template.type)
             signed_amount = (
                 -abs(Decimal(str(template.amount)))
-                if tx_type_val == "EXPENSE"
+                if tx_type_val in ("EXPENSE", "TRANSFER")
                 else abs(Decimal(str(template.amount)))
             )
             for tx in future_txs:

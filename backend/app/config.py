@@ -47,13 +47,26 @@ class Settings(BaseSettings):
     # Admin & Scheduler
     ADMIN_TOKEN: str = ""
     JOB_TOKEN: str = ""
+    CRON_SYNC_SECRET: str = ""
     SCHEDULER_SERVICE_ACCOUNT: Optional[str] = None  # e.g. scheduler-sa@project-id.iam.gserviceaccount.com
+
+    # Open Banking (Enable Banking DSP2 / Mock)
+    BANKING_PROVIDER: str = "auto"  # "auto" | "enable_banking" | "mock"
+    ENABLE_BANKING_APP_ID: Optional[str] = None
+    ENABLE_BANKING_PRIVATE_KEY_PATH: Optional[str] = None
+    ENABLE_BANKING_PRIVATE_KEY_B64: Optional[str] = None
+    ENABLE_BANKING_API_URL: str = "https://api.enablebanking.com"
+    BANKING_REDIRECT_URL: str = "http://localhost:3000/accounts/bank-callback"
 
     # Security
     BCRYPT_ROUNDS: int = 12  # Standard sécurisé OWASP (12 rounds)
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: str = "none"  # "none" for cross-origin frontend/backend on Cloud Run
     COOKIE_DOMAIN: Optional[str] = None
+    ALLOW_PUBLIC_REGISTRATION: bool = True  # Mettre à False en prod pour fermer les inscriptions publiques
+    AUTH_RATE_LIMIT_REQUESTS: int = 10  # Max tentatives auth par fenêtre en production
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 900  # Fenêtre 15 minutes
+    BANKING_ENCRYPTION_KEY: Optional[str] = None  # Clé Fernet dédiée (fallback dérivé de JWT_SECRET_KEY)
 
     # Logging
     LOG_LEVEL: str = "INFO"

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/layout/app-shell";
 import { TimelineView } from "@/components/features/timeline/timeline-view";
 import { accountService } from "@/services/account-service";
+import { bankingService } from "@/services/banking-service";
 import { categoryService } from "@/services/category-service";
 import { transactionService } from "@/services/transaction-service";
 import { recurringService } from "@/services/recurring-service";
@@ -203,6 +204,52 @@ function TimelineContent() {
     }
   };
 
+  const handleLoadTemplateOccurrences = async (templateId: string) => {
+    return recurringService.listOccurrences(templateId);
+  };
+
+  const handleBulkUpdateTemplateOccurrences = async (
+    templateId: string,
+    payload: {
+      transaction_ids: string[];
+      amount?: number;
+      description?: string;
+      account_id?: string;
+      category_id?: string;
+    }
+  ) => {
+    try {
+      const res = await recurringService.bulkUpdateOccurrences(
+        templateId,
+        payload
+      );
+      toast.success(`${res.updated_count} occurrence(s) mise(s) à jour`);
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Mise à jour impossible");
+      throw err;
+    }
+  };
+
+  const handleBulkDeleteTemplateOccurrences = async (
+    templateId: string,
+    transactionIds: string[]
+  ) => {
+    try {
+      const res = await recurringService.bulkDeleteOccurrences(
+        templateId,
+        transactionIds
+      );
+      toast.success(
+        `${res.deleted_count} occurrence(s) déplacée(s) vers la corbeille`
+      );
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Suppression impossible");
+      throw err;
+    }
+  };
+
   const handleDeleteTemplate = async (id: string) => {
     try {
       await recurringService.remove(id);
@@ -219,6 +266,32 @@ function TimelineContent() {
       toast.success("Rapport PDF téléchargé");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Export PDF impossible");
+    }
+  };
+
+  const handleMergeBankTransaction = async (
+    importedTxId: string,
+    targetTxId: string
+  ) => {
+    try {
+      await bankingService.mergeTransaction(importedTxId, targetTxId);
+      toast.success(
+        "Opération fusionnée avec le montant et la date de la banque"
+      );
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Fusion impossible");
+      throw err;
+    }
+  };
+
+  const handleUnlinkBankTransaction = async (txId: string) => {
+    try {
+      await bankingService.unlinkTransaction(txId);
+      toast.success("Opération déliée de la synchronisation bancaire");
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Action impossible");
     }
   };
 
@@ -247,7 +320,12 @@ function TimelineContent() {
         onUpdateTemplate={handleUpdateTemplate}
         onBulkUpdateTemplate={handleBulkUpdateTemplate}
         onBulkCancelTemplate={handleBulkCancelTemplate}
+        onLoadTemplateOccurrences={handleLoadTemplateOccurrences}
+        onBulkUpdateTemplateOccurrences={handleBulkUpdateTemplateOccurrences}
+        onBulkDeleteTemplateOccurrences={handleBulkDeleteTemplateOccurrences}
         onDeleteTemplate={handleDeleteTemplate}
+        onMergeBankTransaction={handleMergeBankTransaction}
+        onUnlinkBankTransaction={handleUnlinkBankTransaction}
         onExportPdf={handleExportPdf}
         defaultOpenCreate={searchParams.get("new") === "1"}
         initialAccountFilter={searchParams.get("account_id") || "ALL"}
