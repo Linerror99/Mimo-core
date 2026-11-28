@@ -138,4 +138,173 @@ describe("ProjectsView & GoalsView — Pages séparées avec dispositions d'orig
     expect(onSelectDetail).toHaveBeenCalledWith(SAMPLE_GOALS[0]);
     expect(screen.getByText(/historique des versements/i)).toBeInTheDocument();
   });
+
+  it("affiche la jauge réalisées/prévues sur Projets et n'autorise l'archivage qu'à 100 % avec onglet Archivés", async () => {
+    const user = userEvent.setup();
+    const onArchiveProject = vi.fn();
+    const onUnarchiveProject = vi.fn();
+
+    const projects: Project[] = [
+      {
+        ...SAMPLE_PROJECT,
+        id: "p-partial",
+        name: "Voyage Montpellier",
+        status: "COMMITTED",
+        total_budget: 1200,
+        total_planned_amount: 558,
+        realized_amount: 279,
+        progress_percentage: 50,
+        is_completed: false,
+        archived_at: null,
+      },
+      {
+        ...SAMPLE_PROJECT,
+        id: "p-done",
+        name: "Rolex Paris 2026",
+        status: "COMMITTED",
+        total_budget: 400,
+        total_planned_amount: 162,
+        realized_amount: 162,
+        progress_percentage: 100,
+        is_completed: true,
+        archived_at: null,
+      },
+      {
+        ...SAMPLE_PROJECT,
+        id: "p-arch",
+        name: "Ancien Voyage",
+        status: "COMPLETED",
+        total_budget: 500,
+        total_planned_amount: 500,
+        realized_amount: 500,
+        progress_percentage: 100,
+        is_completed: true,
+        archived_at: "2026-11-01T10:00:00Z",
+      },
+    ];
+
+    render(
+      <ProjectsView
+        isLoading={false}
+        projects={projects}
+        selectedProject={null}
+        simulation={null}
+        accounts={[]}
+        categories={[]}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onUpdateProject={vi.fn()}
+        onDeleteProject={vi.fn()}
+        onDuplicateProject={vi.fn()}
+        onAddProjectItem={vi.fn()}
+        onUpdateProjectItem={vi.fn()}
+        onDeleteProjectItem={vi.fn()}
+        onCommitProject={vi.fn()}
+        onRollbackProject={vi.fn()}
+        onArchiveProject={onArchiveProject}
+        onUnarchiveProject={onUnarchiveProject}
+      />
+    );
+
+    // Onglet Actifs : 2 projets visibles, jauge 50% (279 / 558) et 100% (162 / 162)
+    expect(screen.getByText("Voyage Montpellier")).toBeInTheDocument();
+    expect(screen.getByText("Rolex Paris 2026")).toBeInTheDocument();
+    expect(screen.queryByText("Ancien Voyage")).not.toBeInTheDocument();
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+
+    // Projet à 50 % -> PAS d'option Archiver
+    await user.click(
+      screen.getByRole("button", { name: /actions pour voyage montpellier/i })
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: /^archiver$/i })
+    ).not.toBeInTheDocument();
+
+    // Projet à 100 % -> option Archiver présente et appelle onArchiveProject
+    await user.click(
+      screen.getByRole("button", { name: /actions pour rolex paris 2026/i })
+    );
+    await user.click(screen.getByRole("menuitem", { name: /^archiver$/i }));
+    expect(onArchiveProject).toHaveBeenCalledWith("p-done");
+
+    // Onglet Archivés -> affiche Ancien Voyage + option Désarchiver
+    await user.click(screen.getByRole("button", { name: /archivés \(1\)/i }));
+    expect(screen.getByText("Ancien Voyage")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /actions pour ancien voyage/i })
+    );
+    await user.click(screen.getByRole("menuitem", { name: /désarchiver/i }));
+    expect(onUnarchiveProject).toHaveBeenCalledWith("p-arch");
+  });
+
+  it("n'autorise l'archivage des objectifs qu'à 100 % et permet de consulter/désarchiver dans Archivés", async () => {
+    const user = userEvent.setup();
+    const onArchiveGoal = vi.fn();
+    const onUnarchiveGoal = vi.fn();
+
+    const goals: Goal[] = [
+      SAMPLE_GOALS[0], // 60% -> non archivable
+      {
+        ...SAMPLE_GOALS[0],
+        id: "g-done",
+        name: "MacBook Pro",
+        target_amount: 1000,
+        current_amount: 1000,
+        progress_percentage: 100,
+        is_completed: true,
+        archived_at: null,
+      },
+      {
+        ...SAMPLE_GOALS[0],
+        id: "g-arch",
+        name: "Ancien Objectif",
+        target_amount: 500,
+        current_amount: 500,
+        progress_percentage: 100,
+        is_completed: true,
+        archived_at: "2026-10-15T10:00:00Z",
+      },
+    ];
+
+    render(
+      <GoalsView
+        isLoading={false}
+        goals={goals}
+        accounts={[]}
+        safeToSpend={null}
+        onCreateGoal={vi.fn()}
+        onUpdateGoal={vi.fn()}
+        onDeleteGoal={vi.fn()}
+        onArchiveGoal={onArchiveGoal}
+        onUnarchiveGoal={onUnarchiveGoal}
+      />
+    );
+
+    // 60 % -> pas d'option Archiver
+    await user.click(
+      screen.getByRole("button", {
+        name: /actions pour épargne de précaution/i,
+      })
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: /^archiver$/i })
+    ).not.toBeInTheDocument();
+
+    // 100 % -> Archiver disponible
+    await user.click(
+      screen.getByRole("button", { name: /actions pour macbook pro/i })
+    );
+    await user.click(screen.getByRole("menuitem", { name: /^archiver$/i }));
+    expect(onArchiveGoal).toHaveBeenCalledWith("g-done");
+
+    // Onglet Archivés -> Désarchiver
+    await user.click(screen.getByRole("button", { name: /archivés \(1\)/i }));
+    expect(screen.getByText("Ancien Objectif")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /actions pour ancien objectif/i })
+    );
+    await user.click(screen.getByRole("menuitem", { name: /désarchiver/i }));
+    expect(onUnarchiveGoal).toHaveBeenCalledWith("g-arch");
+  });
 });
