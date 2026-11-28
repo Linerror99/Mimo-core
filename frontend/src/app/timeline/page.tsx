@@ -204,6 +204,52 @@ function TimelineContent() {
     }
   };
 
+  const handleLoadTemplateOccurrences = async (templateId: string) => {
+    return recurringService.listOccurrences(templateId);
+  };
+
+  const handleBulkUpdateTemplateOccurrences = async (
+    templateId: string,
+    payload: {
+      transaction_ids: string[];
+      amount?: number;
+      description?: string;
+      account_id?: string;
+      category_id?: string;
+    }
+  ) => {
+    try {
+      const res = await recurringService.bulkUpdateOccurrences(
+        templateId,
+        payload
+      );
+      toast.success(`${res.updated_count} occurrence(s) mise(s) à jour`);
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Mise à jour impossible");
+      throw err;
+    }
+  };
+
+  const handleBulkDeleteTemplateOccurrences = async (
+    templateId: string,
+    transactionIds: string[]
+  ) => {
+    try {
+      const res = await recurringService.bulkDeleteOccurrences(
+        templateId,
+        transactionIds
+      );
+      toast.success(
+        `${res.deleted_count} occurrence(s) déplacée(s) vers la corbeille`
+      );
+      await invalidateAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Suppression impossible");
+      throw err;
+    }
+  };
+
   const handleDeleteTemplate = async (id: string) => {
     try {
       await recurringService.remove(id);
@@ -274,6 +320,9 @@ function TimelineContent() {
         onUpdateTemplate={handleUpdateTemplate}
         onBulkUpdateTemplate={handleBulkUpdateTemplate}
         onBulkCancelTemplate={handleBulkCancelTemplate}
+        onLoadTemplateOccurrences={handleLoadTemplateOccurrences}
+        onBulkUpdateTemplateOccurrences={handleBulkUpdateTemplateOccurrences}
+        onBulkDeleteTemplateOccurrences={handleBulkDeleteTemplateOccurrences}
         onDeleteTemplate={handleDeleteTemplate}
         onMergeBankTransaction={handleMergeBankTransaction}
         onUnlinkBankTransaction={handleUnlinkBankTransaction}

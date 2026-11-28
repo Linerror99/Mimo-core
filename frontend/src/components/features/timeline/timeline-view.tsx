@@ -37,6 +37,8 @@ import { Modal } from "@/components/ui/modal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AmountDisplay } from "@/components/shared/amount-display";
 import { ValidationModal } from "@/components/features/timeline/validation-modal";
+import { TemplateOccurrencesModal } from "@/components/features/timeline/template-occurrences-modal";
+import type { BulkOccurrencesUpdatePayload } from "@/services/recurring-service";
 import {
   cn,
   formatDateFr,
@@ -153,6 +155,15 @@ interface TimelineViewProps {
     id: string,
     payload: { start_date: string; end_date: string }
   ) => Promise<void> | void;
+  onLoadTemplateOccurrences?: (templateId: string) => Promise<Transaction[]>;
+  onBulkUpdateTemplateOccurrences?: (
+    templateId: string,
+    payload: BulkOccurrencesUpdatePayload
+  ) => Promise<void> | void;
+  onBulkDeleteTemplateOccurrences?: (
+    templateId: string,
+    transactionIds: string[]
+  ) => Promise<void> | void;
   onDeleteTemplate: (id: string) => Promise<void> | void;
   onMergeBankTransaction?: (
     importedTxId: string,
@@ -227,6 +238,9 @@ export function TimelineView({
   onUpdateTemplate,
   onBulkUpdateTemplate,
   onBulkCancelTemplate,
+  onLoadTemplateOccurrences,
+  onBulkUpdateTemplateOccurrences,
+  onBulkDeleteTemplateOccurrences,
   onDeleteTemplate,
   onMergeBankTransaction,
   onUnlinkBankTransaction,
@@ -264,8 +278,20 @@ export function TimelineView({
   const [tplApplyToFuture, setTplApplyToFuture] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkCategoryId, setBulkCategoryId] = useState("");
+  const [bulkTxAmount, setBulkTxAmount] = useState("");
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [inspectingTpl, setInspectingTpl] = useState<RecurringTemplate | null>(
+    null
+  );
+  const [bulkPeriodError, setBulkPeriodError] = useState<string | null>(null);
+  const [tplSearch, setTplSearch] = useState("");
+  const [tplTypeFilter, setTplTypeFilter] = useState<TransactionType | "ALL">(
+    "ALL"
+  );
+  const [tplFreqFilter, setTplFreqFilter] = useState<TemplateFrequency | "ALL">(
+    "ALL"
+  );
 
   useEffect(() => {
     setAccountFilter(initialAccountFilter || "ALL");
@@ -751,10 +777,18 @@ export function TimelineView({
   };
 
   const openBulkModal = (tpl: RecurringTemplate) => {
+    const todayIso = getTodayIso();
+    const defaultEnd = `${new Date().getFullYear() + 1}-12-31`;
     setBulkTpl(tpl);
     setBulkMode("update");
-    setBulkStart(getTodayIso());
+    setBulkStart(todayIso);
+    setBulkEnd(
+      tpl.end_date && tpl.end_date.slice(0, 10) >= todayIso
+        ? tpl.end_date.slice(0, 10)
+        : defaultEnd
+    );
     setBulkAmount(String(Math.abs(Number(tpl.amount))));
+    setBulkPeriodError(null);
   };
 
   const handleSubmitTemplate = async (e: React.FormEvent) => {
@@ -830,17 +864,26 @@ export function TimelineView({
   const handleSubmitBulk = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bulkTpl) return;
+    if (!bulkStart || !bulkEnd || bulkEnd < bulkStart) {
+      setBulkPeriodError(
+        "La date de fin doit être postérieure ou égale à la date de début."
+      );
+      return;
+    }
+    setBulkPeriodError(null);
     setSubmitting(true);
     try {
       if (bulkMode === "update" && onBulkUpdateTemplate) {
         const parsed = Number.parseFloat(bulkAmount);
-        if (Number.isNaN(parsed) || parsed <= 0) return;
-        const signedBulkAmount =
-          bulkTpl.type === "EXPENSE" ? -Math.abs(parsed) : Math.abs(parsed);
+        if (Number.isNaN(parsed) || parsed <= 0) {
+          setBulkPeriodError("Veuillez saisir un montant strictement positif.");
+          return;
+        }
+        // Le backend normalise le signe selon le type (EXPENSE/TRANSFER -> négatif, INCOME -> positif)
         await onBulkUpdateTemplate(bulkTpl.id, {
           start_date: bulkStart,
           end_date: bulkEnd,
-          amount: signedBulkAmount,
+          amount: Math.abs(parsed),
         });
       } else if (bulkMode === "cancel" && onBulkCancelTemplate) {
         await onBulkCancelTemplate(bulkTpl.id, {
@@ -1469,6 +1512,50 @@ export function TimelineView({
                     )}
                   </div>
                 )}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    aria-label="Nouveau montant pour le lot"
+                    value={bulkTxAmount}
+                    onChange={(e) => setBulkTxAmount(e.target.value)}
+                    placeholder="Montant (€)..."
+                    className="h-8 w-28 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs dark:border-zinc-700 dark:bg-[#121215]"
+                  />
+                  {bulkTxAmount.trim() !== "" && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={bulkBusy}
+                      onClick={async () => {
+                        const parsed = Number.parseFloat(bulkTxAmount);
+                        if (Number.isNaN(parsed) || parsed <= 0) return;
+                        setBulkBusy(true);
+                        try {
+                          const byId = new Map(
+                            filteredTransactions.map((t) => [t.id, t])
+                          );
+                          for (const id of selectedIds) {
+                            const tx = byId.get(id);
+                            const signed =
+                              tx &&
+                              (tx.type === "EXPENSE" || tx.type === "TRANSFER")
+                                ? -Math.abs(parsed)
+                                : Math.abs(parsed);
+                            await onUpdateTransaction(id, { amount: signed });
+                          }
+                          setBulkTxAmount("");
+                          setSelectedIds([]);
+                        } finally {
+                          setBulkBusy(false);
+                        }
+                      }}
+                    >
+                      Appliquer €
+                    </Button>
+                  )}
+                </div>
                 <Button
                   size="sm"
                   variant="danger-outline"
@@ -2211,6 +2298,81 @@ export function TimelineView({
       ) : (
         /* Recurring Templates List */
         <div className="space-y-4">
+          {templates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full min-w-[200px] flex-1 sm:w-auto">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={tplSearch}
+                  onChange={(e) => setTplSearch(e.target.value)}
+                  placeholder="Rechercher une récurrence (nom, montant, compte, catégorie)..."
+                  aria-label="Rechercher une récurrence"
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-sm dark:border-zinc-800 dark:bg-[#121215]"
+                />
+                {tplSearch && (
+                  <button
+                    type="button"
+                    aria-label="Effacer la recherche récurrences"
+                    onClick={() => setTplSearch("")}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="Filtrer les récurrences par type"
+                value={tplTypeFilter}
+                onChange={(e) =>
+                  setTplTypeFilter(e.target.value as TransactionType | "ALL")
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium dark:border-zinc-800 dark:bg-[#121215]"
+              >
+                <option value="ALL">Tous les types</option>
+                <option value="EXPENSE">Dépenses</option>
+                <option value="INCOME">Revenus</option>
+                <option value="TRANSFER">Virements</option>
+              </select>
+
+              <select
+                aria-label="Filtrer les récurrences par fréquence"
+                value={tplFreqFilter}
+                onChange={(e) =>
+                  setTplFreqFilter(e.target.value as TemplateFrequency | "ALL")
+                }
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium dark:border-zinc-800 dark:bg-[#121215]"
+              >
+                <option value="ALL">Toutes fréquences</option>
+                {(
+                  Object.keys(TEMPLATE_FREQUENCY_LABELS) as TemplateFrequency[]
+                ).map((f) => (
+                  <option key={f} value={f}>
+                    {TEMPLATE_FREQUENCY_LABELS[f]}
+                  </option>
+                ))}
+              </select>
+
+              {(tplSearch.trim() !== "" ||
+                tplTypeFilter !== "ALL" ||
+                tplFreqFilter !== "ALL") && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setTplSearch("");
+                    setTplTypeFilter("ALL");
+                    setTplFreqFilter("ALL");
+                  }}
+                >
+                  Réinitialiser
+                </Button>
+              )}
+            </div>
+          )}
+
           {templates.length === 0 ? (
             <EmptyState
               icon={<Repeat className="h-5 w-5" />}
@@ -2223,78 +2385,170 @@ export function TimelineView({
                 </Button>
               }
             />
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {templates.map((tpl) => (
-                <Card key={tpl.id}>
-                  <CardContent className="flex items-center justify-between gap-3 p-4">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                          {tpl.name}
+          ) : (() => {
+            const q = tplSearch.trim().toLowerCase();
+            const qNorm = q.replace(",", ".");
+            const accountsById = new Map(accounts.map((a) => [a.id, a.name]));
+            const categoriesById = new Map(
+              categories.map((c) => [c.id, c.name])
+            );
+            const filteredTemplates = templates.filter((tpl) => {
+              if (tplTypeFilter !== "ALL" && tpl.type !== tplTypeFilter) {
+                return false;
+              }
+              if (tplFreqFilter !== "ALL" && tpl.frequency !== tplFreqFilter) {
+                return false;
+              }
+              if (!q) return true;
+              const amtAbs = Math.abs(Number(tpl.amount));
+              const amtDot = amtAbs.toFixed(2);
+              const amtComma = amtDot.replace(".", ",");
+              const accName = (
+                accountsById.get(tpl.account_id) ?? ""
+              ).toLowerCase();
+              const catName = tpl.category_id
+                ? (categoriesById.get(tpl.category_id) ?? "").toLowerCase()
+                : "";
+              const freqLabel = (
+                TEMPLATE_FREQUENCY_LABELS[tpl.frequency] ?? ""
+              ).toLowerCase();
+              return (
+                tpl.name.toLowerCase().includes(q) ||
+                (tpl.description ?? "").toLowerCase().includes(q) ||
+                amtDot.includes(qNorm) ||
+                amtComma.includes(q) ||
+                String(amtAbs).includes(qNorm) ||
+                accName.includes(q) ||
+                catName.includes(q) ||
+                freqLabel.includes(q)
+              );
+            });
+
+            if (filteredTemplates.length === 0) {
+              return (
+                <EmptyState
+                  icon={<Search className="h-5 w-5" />}
+                  title="Aucune récurrence trouvée"
+                  description="Essayez un autre mot-clé, montant ou réinitialisez les filtres."
+                  action={
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setTplSearch("");
+                        setTplTypeFilter("ALL");
+                        setTplFreqFilter("ALL");
+                      }}
+                    >
+                      Réinitialiser les filtres
+                    </Button>
+                  }
+                />
+              );
+            }
+
+            return (
+              <>
+                {(q || tplTypeFilter !== "ALL" || tplFreqFilter !== "ALL") && (
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    {filteredTemplates.length} récurrence(s) sur{" "}
+                    {templates.length}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {filteredTemplates.map((tpl) => {
+                const occCount = (allTransactions ?? transactions).filter(
+                  (t) => !t.deleted_at && t.recurring_template_id === tpl.id
+                ).length;
+                return (
+                  <Card
+                    key={tpl.id}
+                    className="transition-colors hover:border-violet-400/60 dark:hover:border-violet-500/50"
+                  >
+                    <CardContent className="flex items-center justify-between gap-3 p-4">
+                      <button
+                        type="button"
+                        onClick={() => setInspectingTpl(tpl)}
+                        className="min-w-0 flex-1 text-left focus:outline-none"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                            {tpl.name}
+                          </p>
+                          <Badge variant="info">
+                            {TEMPLATE_FREQUENCY_LABELS[tpl.frequency]}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                          Début : {formatDateFr(tpl.start_date)}
+                          {tpl.day_of_month ? ` · Jour ${tpl.day_of_month}` : ""}
+                          {tpl.frequency === "WEEKLY" && tpl.day_of_week !== null
+                            ? ` · ${WEEKDAYS[tpl.day_of_week]?.label ?? ""}`
+                            : ""}
+                          {tpl.frequency === "CUSTOM" && tpl.custom_days
+                            ? ` · Tous les ${tpl.custom_days} j`
+                            : ""}
                         </p>
-                        <Badge variant="info">
-                          {TEMPLATE_FREQUENCY_LABELS[tpl.frequency]}
-                        </Badge>
+                        <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                          Voir les occurrences
+                          {occCount > 0 ? ` (${occCount})` : ""}
+                          <ChevronRight className="h-3 w-3" />
+                        </p>
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <AmountDisplay
+                          amount={
+                            tpl.type === "EXPENSE" || tpl.type === "TRANSFER"
+                              ? -Math.abs(Number(tpl.amount))
+                              : Math.abs(Number(tpl.amount))
+                          }
+                          signed={tpl.type !== "TRANSFER"}
+                          colored={tpl.type !== "TRANSFER"}
+                          className="mr-1.5 text-sm font-semibold"
+                        />
+                        <ActionMenu
+                          ariaLabel={`Actions pour ${tpl.name}`}
+                          items={[
+                            {
+                              label: "Voir les occurrences",
+                              icon: <List className="h-3.5 w-3.5" />,
+                              onClick: () => setInspectingTpl(tpl),
+                            },
+                            ...(onUpdateTemplate
+                              ? [
+                                  {
+                                    label: "Modifier le modèle",
+                                    icon: <Edit3 className="h-3.5 w-3.5" />,
+                                    onClick: () => openEditTemplate(tpl),
+                                  },
+                                ]
+                              : []),
+                            ...(onBulkUpdateTemplate || onBulkCancelTemplate
+                              ? [
+                                  {
+                                    label: "Actions en masse",
+                                    icon: <Layers className="h-3.5 w-3.5" />,
+                                    onClick: () => openBulkModal(tpl),
+                                  },
+                                ]
+                              : []),
+                            {
+                              label: "Supprimer le modèle",
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              variant: "danger",
+                              dividerBefore: true,
+                              onClick: () => setTplToDelete(tpl),
+                            },
+                          ]}
+                        />
                       </div>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-                        Début : {formatDateFr(tpl.start_date)}
-                        {tpl.day_of_month ? ` · Jour ${tpl.day_of_month}` : ""}
-                        {tpl.frequency === "WEEKLY" && tpl.day_of_week !== null
-                          ? ` · ${WEEKDAYS[tpl.day_of_week]?.label ?? ""}`
-                          : ""}
-                        {tpl.frequency === "CUSTOM" && tpl.custom_days
-                          ? ` · Tous les ${tpl.custom_days} j`
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <AmountDisplay
-                        amount={
-                          tpl.type === "EXPENSE"
-                            ? -Math.abs(Number(tpl.amount))
-                            : Math.abs(Number(tpl.amount))
-                        }
-                        signed
-                        colored
-                        className="mr-1.5 text-sm font-semibold"
-                      />
-                      <ActionMenu
-                        ariaLabel={`Actions pour ${tpl.name}`}
-                        items={[
-                          ...(onUpdateTemplate
-                            ? [
-                                {
-                                  label: "Modifier le modèle",
-                                  icon: <Edit3 className="h-3.5 w-3.5" />,
-                                  onClick: () => openEditTemplate(tpl),
-                                },
-                              ]
-                            : []),
-                          ...(onBulkUpdateTemplate || onBulkCancelTemplate
-                            ? [
-                                {
-                                  label: "Actions en masse",
-                                  icon: <Layers className="h-3.5 w-3.5" />,
-                                  onClick: () => openBulkModal(tpl),
-                                },
-                              ]
-                            : []),
-                          {
-                            label: "Supprimer le modèle",
-                            icon: <Trash2 className="h-3.5 w-3.5" />,
-                            variant: "danger",
-                            dividerBefore: true,
-                            onClick: () => setTplToDelete(tpl),
-                          },
-                        ]}
-                      />
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -2848,6 +3102,14 @@ export function TimelineView({
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleSubmitBulk} className="space-y-4">
+          {bulkPeriodError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {bulkPeriodError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
             <button
               type="button"
@@ -2951,6 +3213,19 @@ export function TimelineView({
           </div>
         </form>
       </Modal>
+
+      {/* Recurring Template Occurrences Inspector Modal */}
+      <TemplateOccurrencesModal
+        template={inspectingTpl}
+        onClose={() => setInspectingTpl(null)}
+        fallbackTransactions={allTransactions ?? transactions}
+        accounts={accounts}
+        categories={categories}
+        onLoadOccurrences={onLoadTemplateOccurrences}
+        onBulkUpdateOccurrences={onBulkUpdateTemplateOccurrences}
+        onBulkDeleteOccurrences={onBulkDeleteTemplateOccurrences}
+        onEditSingleOccurrence={(tx) => openEditTx(tx)}
+      />
 
       {/* Validation / Adjust / Postpone Modal */}
       <ValidationModal
