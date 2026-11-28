@@ -48,6 +48,7 @@ class Project(Base):
         default=ProjectStatus.DRAFT,
         index=True
     )
+    archived_at = Column(DateTime, nullable=True, index=True)
 
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)

@@ -17,9 +17,12 @@ interface GoalCreateBackend {
 }
 
 export const goalService = {
-  async list(goalType?: GoalType): Promise<Goal[]> {
-    const qs = goalType ? `?goal_type=${goalType}` : "";
-    return apiRequest<Goal[]>(`/goals${qs}`);
+  async list(goalType?: GoalType, includeArchived = false): Promise<Goal[]> {
+    const params = new URLSearchParams();
+    if (goalType) params.set("goal_type", goalType);
+    if (includeArchived) params.set("include_archived", "true");
+    const qs = params.toString();
+    return apiRequest<Goal[]>(`/goals${qs ? `?${qs}` : ""}`);
   },
 
   async getById(id: string): Promise<Goal> {
@@ -78,5 +81,13 @@ export const goalService = {
       method: "PUT",
       body: { amount },
     });
+  },
+
+  async archive(id: string): Promise<Goal> {
+    return apiRequest<Goal>(`/goals/${id}/archive`, { method: "POST" });
+  },
+
+  async unarchive(id: string): Promise<Goal> {
+    return apiRequest<Goal>(`/goals/${id}/unarchive`, { method: "POST" });
   },
 };

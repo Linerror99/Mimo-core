@@ -31,11 +31,14 @@ router = APIRouter(prefix="/projects", tags=["Projects"])
 
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(
+    include_archived: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Lister tous les projets du foyer"""
-    return await ProjectService.list_projects(db, current_user.household_id)
+    """Lister les projets du foyer (actifs par défaut, ou avec les archivés si include_archived=true)."""
+    return await ProjectService.list_projects(
+        db, current_user.household_id, include_archived=include_archived
+    )
 
 
 @router.post("", response_model=ProjectDetailResponse, status_code=status.HTTP_201_CREATED)
@@ -194,4 +197,24 @@ async def shift_project_dates(
         days=payload.days,
         months=payload.months,
     )
+
+
+@router.post("/{project_id}/archive", response_model=ProjectDetailResponse)
+async def archive_project(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Archiver un projet terminé à 100 %."""
+    return await ProjectService.archive_project(db, project_id, current_user.household_id)
+
+
+@router.post("/{project_id}/unarchive", response_model=ProjectDetailResponse)
+async def unarchive_project(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Désarchiver un projet."""
+    return await ProjectService.unarchive_project(db, project_id, current_user.household_id)
 
