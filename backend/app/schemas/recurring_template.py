@@ -6,9 +6,9 @@ Schemas Pydantic pour validation et sérialisation des templates récurrents.
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class FrequencyEnum(str, Enum):
@@ -45,6 +45,10 @@ class RecurringTemplateBase(BaseModel):
     account_id: str = Field(..., description="ID du compte source")
     destination_account_id: Optional[str] = Field(None, description="ID du compte destination (pour TRANSFER)")
     category_id: Optional[str] = Field(None, description="ID de la catégorie")
+
+
+class RecurringTemplateCreate(RecurringTemplateBase):
+    """Schema pour création de RecurringTemplate"""
 
     @field_validator('end_date')
     @classmethod
@@ -95,11 +99,6 @@ class RecurringTemplateBase(BaseModel):
         return v
 
 
-class RecurringTemplateCreate(RecurringTemplateBase):
-    """Schema pour création de RecurringTemplate"""
-    pass
-
-
 class RecurringTemplateUpdate(BaseModel):
     """Schema pour mise à jour de RecurringTemplate"""
     name: Optional[str] = Field(None, min_length=1, max_length=255)
@@ -114,6 +113,10 @@ class RecurringTemplateUpdate(BaseModel):
 
     category_id: Optional[str] = None
     is_active: Optional[str] = Field(None, pattern="^(true|false)$")
+    apply_to_future: bool = Field(
+        default=False,
+        description="Si True, applique les modifications aux occurrences futures (PROJECTED) déjà générées"
+    )
 
 
 class RecurringTemplateResponse(RecurringTemplateBase):
@@ -146,10 +149,17 @@ class BulkCancelRequest(BaseModel):
 
 
 class BulkUpdateRequest(BaseModel):
-    """Schema pour modification bulk d'occurrences"""
+    """Schema pour modification bulk d'occurrences sur une période."""
     start_date: date = Field(..., description="Date de début de période")
     end_date: date = Field(..., description="Date de fin de période")
-    amount: Decimal = Field(..., gt=0, decimal_places=2, description="Nouveau montant")
+    amount: Decimal = Field(..., decimal_places=2, description="Nouveau montant (positif ou négatif, signe normalisé selon le type)")
+
+    @field_validator("amount")
+    @classmethod
+    def validate_non_zero_amount(cls, v: Decimal) -> Decimal:
+        if v == 0:
+            raise ValueError("Le montant ne peut pas être zéro")
+        return abs(v)
 
     @field_validator('end_date')
     @classmethod
@@ -158,3 +168,35 @@ class BulkUpdateRequest(BaseModel):
         if 'start_date' in info.data and v < info.data['start_date']:
             raise ValueError("end_date must be >= start_date")
         return v
+
+
+class BulkOccurrencesUpdateRequest(BaseModel):
+    """Schema pour modification en masse d'occurrences explicitement sélectionnées."""
+    transaction_ids: List[str] = Field(..., min_length=1, description="Liste des IDs de transactions à modifier")
+    amount: Optional[Decimal] = Field(None, decimal_places=2, description="Nouveau montant (signe normalisé automatiquement)")
+    description: Optional[str] = Field(None, min_length=1, max_length=255)
+    account_id: Optional[str] = None
+    category_id: Optional[str] = None
+
+    @field_validator("amount")
+    @classmethod
+    def validate_optional_amount(cls, v: Optional[Decimal]) -> Optional[Decimal]:
+        if v is not None and v == 0:
+            raise ValueError("Le montant ne peut pas être zéro")
+        return abs(v) if v is not None else None
+
+    @model_validator(mode="after")
+    def validate_at_least_one_field(self) -> "BulkOccurrencesUpdateRequest":
+        if (
+            self.amount is None
+            and self.description is None
+            and self.account_id is None
+            and self.category_id is None
+        ):
+            raise ValueError("Au moins un champ à modifier (montant, libellé, compte ou catégorie) est requis.")
+        return self
+
+
+class BulkOccurrencesDeleteRequest(BaseModel):
+    """Schema pour suppression en masse d'occurrences explicitement sélectionnées."""
+    transaction_ids: List[str] = Field(..., min_length=1, description="Liste des IDs de transactions à supprimer")
