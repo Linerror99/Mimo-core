@@ -9,7 +9,7 @@ Règles:
 - Objectif de foyer: household_id renseigné, user_id NULL
 - Jamais les deux en même temps (contrainte CHECK en DB)
 """
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 from dateutil.relativedelta import relativedelta
@@ -119,10 +119,11 @@ class GoalService:
     async def list_goals(
         self,
         user_id: Optional[str] = None,
-        household_id: Optional[str] = None
+        household_id: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Goal]:
         """
-        Liste les objectifs d'un user OU d'un household
+        Liste les objectifs d'un user OU d'un household (actifs par défaut).
         """
         query = select(Goal)
 
@@ -131,8 +132,30 @@ class GoalService:
         elif household_id:
             query = query.where(Goal.household_id == household_id)
 
+        if not include_archived:
+            query = query.where(Goal.archived_at.is_(None))
+
         result = await self.db.execute(query.order_by(Goal.created_at.desc()))
         return list(result.scalars().all())
+
+    async def archive_goal(self, goal: Goal) -> Goal:
+        """Archive un objectif uniquement s'il est atteint à 100 %."""
+        await self.enrich_goals_with_realized_amounts([goal])
+        if not goal.is_completed:
+            raise ValueError("Seuls les objectifs atteints à 100 % peuvent être archivés.")
+        goal.archived_at = datetime.utcnow()
+        await self.db.commit()
+        await self.db.refresh(goal)
+        await self.enrich_goals_with_realized_amounts([goal])
+        return goal
+
+    async def unarchive_goal(self, goal: Goal) -> Goal:
+        """Désarchive un objectif."""
+        goal.archived_at = None
+        await self.db.commit()
+        await self.db.refresh(goal)
+        await self.enrich_goals_with_realized_amounts([goal])
+        return goal
 
     async def enrich_goals_with_realized_amounts(self, goals: List[Goal]) -> List[Goal]:
         """

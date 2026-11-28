@@ -102,6 +102,7 @@ async def create_goal(
 @router.get("", response_model=List[GoalResponse])
 async def list_goals(
     goal_type: Optional[str] = None,  # "personal" ou "household"
+    include_archived: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -111,24 +112,25 @@ async def list_goals(
     - **Sans filtre** : retourne tous les objectifs accessibles (personnels + foyer + partenaire si en couple)
     - **goal_type=personal** : uniquement objectifs personnels de l'utilisateur
     - **goal_type=household** : uniquement objectifs du foyer
+    - **include_archived=true** : inclut les objectifs archivés
     """
     service = GoalService(db)
 
     if goal_type == "personal":
-        goals = await service.list_goals(user_id=current_user.id)
+        goals = await service.list_goals(user_id=current_user.id, include_archived=include_archived)
     elif goal_type == "household":
-        goals = await service.list_goals(household_id=current_user.household_id)
+        goals = await service.list_goals(household_id=current_user.household_id, include_archived=include_archived)
     else:
         # Retourner TOUS les objectifs accessibles
         goals = []
 
         # Objectifs personnels
-        personal_goals = await service.list_goals(user_id=current_user.id)
+        personal_goals = await service.list_goals(user_id=current_user.id, include_archived=include_archived)
         goals.extend(personal_goals)
 
         # Objectifs de foyer
         if current_user.household_id:
-            household_goals = await service.list_goals(household_id=current_user.household_id)
+            household_goals = await service.list_goals(household_id=current_user.household_id, include_archived=include_archived)
             goals.extend(household_goals)
 
             # Objectifs personnels du partenaire (si en couple)
@@ -144,7 +146,7 @@ async def list_goals(
             partner = result.scalar_one_or_none()
 
             if partner:
-                partner_goals = await service.list_goals(user_id=partner.id)
+                partner_goals = await service.list_goals(user_id=partner.id, include_archived=include_archived)
                 goals.extend(partner_goals)
 
     await service.enrich_goals_with_realized_amounts(goals)
@@ -214,6 +216,64 @@ async def get_goal_transactions(
 
     transactions = await service.get_goal_transactions(goal_id)
     return transactions
+
+
+@router.post("/{goal_id}/archive", response_model=GoalResponse)
+async def archive_goal(
+    goal_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Archiver un objectif atteint à 100 %."""
+    service = GoalService(db)
+    goal = await service.get_goal(goal_id)
+    if not goal:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Objectif introuvable",
+        )
+    has_access = (
+        (goal.user_id and goal.user_id == current_user.id)
+        or (goal.household_id and goal.household_id == current_user.household_id)
+    )
+    if not has_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vous n'avez pas accès à cet objectif",
+        )
+    try:
+        return await service.archive_goal(goal)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+
+
+@router.post("/{goal_id}/unarchive", response_model=GoalResponse)
+async def unarchive_goal(
+    goal_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Désarchiver un objectif."""
+    service = GoalService(db)
+    goal = await service.get_goal(goal_id)
+    if not goal:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Objectif introuvable",
+        )
+    has_access = (
+        (goal.user_id and goal.user_id == current_user.id)
+        or (goal.household_id and goal.household_id == current_user.household_id)
+    )
+    if not has_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vous n'avez pas accès à cet objectif",
+        )
+    return await service.unarchive_goal(goal)
 
 
 @router.patch("/{goal_id}", response_model=GoalResponse)

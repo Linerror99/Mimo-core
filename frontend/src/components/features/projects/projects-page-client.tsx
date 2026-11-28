@@ -28,8 +28,8 @@ export function ProjectsPageClient({
   );
 
   const { data: projects = [], isLoading: loadingProjects } = useQuery({
-    queryKey: ["projects"],
-    queryFn: () => projectService.list(),
+    queryKey: ["projects", "with-archived"],
+    queryFn: () => projectService.list(true),
   });
 
   const { data: selectedProject = null } = useQuery({
@@ -182,6 +182,33 @@ export function ProjectsPageClient({
     }
   };
 
+  const handleArchiveProject = async (projectId: string) => {
+    try {
+      await projectService.archive(projectId);
+      if (selectedId === projectId) setSelectedId(null);
+      toast.success("Projet archivé");
+      await refreshProjects();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Impossible d'archiver le projet"
+      );
+    }
+  };
+
+  const handleUnarchiveProject = async (projectId: string) => {
+    try {
+      await projectService.unarchive(projectId);
+      toast.success("Projet restauré dans les projets actifs");
+      await refreshProjects();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Impossible de désarchiver le projet"
+      );
+    }
+  };
+
   return (
     <AppShell activePath="/projects">
       <ProjectsView
@@ -202,6 +229,8 @@ export function ProjectsPageClient({
         onCommitProject={handleCommitProject}
         onRollbackProject={handleRollbackProject}
         onShiftProjectDates={handleShiftProjectDates}
+        onArchiveProject={handleArchiveProject}
+        onUnarchiveProject={handleUnarchiveProject}
         defaultOpenCreate={searchParams.get("new") === "1"}
       />
     </AppShell>

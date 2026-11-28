@@ -92,6 +92,7 @@ class GoalResponse(BaseModel):
     progress_percentage: float
     is_completed: bool
     remaining_amount: float
+    archived_at: Optional[datetime] = None
 
     created_at: datetime
     updated_at: datetime

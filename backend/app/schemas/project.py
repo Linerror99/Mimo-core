@@ -91,7 +91,11 @@ class ProjectResponse(ProjectBase):
     created_by: str
     status: ProjectStatus
     total_planned_amount: Decimal = Decimal("0")
+    realized_amount: Decimal = Decimal("0")
+    progress_percentage: float = 0.0
+    is_completed: bool = False
     items_count: int = 0
+    archived_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

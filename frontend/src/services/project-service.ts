@@ -12,8 +12,9 @@ import type {
 } from "@/types/project";
 
 export const projectService = {
-  async list(): Promise<Project[]> {
-    return apiRequest<Project[]>("/projects");
+  async list(includeArchived = false): Promise<Project[]> {
+    const qs = includeArchived ? "?include_archived=true" : "";
+    return apiRequest<Project[]>(`/projects${qs}`);
   },
 
   async getById(id: string): Promise<ProjectDetail> {
@@ -100,6 +101,18 @@ export const projectService = {
         days: payload.days ?? 0,
         months: payload.months ?? 0,
       },
+    });
+  },
+
+  async archive(projectId: string): Promise<ProjectDetail> {
+    return apiRequest<ProjectDetail>(`/projects/${projectId}/archive`, {
+      method: "POST",
+    });
+  },
+
+  async unarchive(projectId: string): Promise<ProjectDetail> {
+    return apiRequest<ProjectDetail>(`/projects/${projectId}/unarchive`, {
+      method: "POST",
     });
   },
 };

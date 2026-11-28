@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Calendar,
   Car,
@@ -174,6 +176,8 @@ interface ProjectsViewProps {
     projectId: string,
     payload: { days?: number; months?: number }
   ) => Promise<void> | void;
+  onArchiveProject?: (projectId: string) => Promise<void> | void;
+  onUnarchiveProject?: (projectId: string) => Promise<void> | void;
   defaultOpenCreate?: boolean;
 }
 
@@ -211,8 +215,12 @@ export function ProjectsView({
   onCommitProject,
   onRollbackProject,
   onShiftProjectDates,
+  onArchiveProject,
+  onUnarchiveProject,
   defaultOpenCreate = false,
 }: ProjectsViewProps) {
+  // Onglet liste : Actifs / Archivés
+  const [listTab, setListTab] = useState<"active" | "archived">("active");
   // Onglets internes à la Vue 2 (Détail projet) : Dépenses prévues / Simulation What-If
   const [detailTab, setDetailTab] = useState<"expenses" | "simulation">(
     "expenses"
@@ -413,14 +421,18 @@ export function ProjectsView({
                       </h1>
                       <Badge
                         variant={
-                          selectedProject.status === "COMMITTED"
-                            ? "success"
-                            : "warning"
+                          selectedProject.archived_at
+                            ? "neutral"
+                            : selectedProject.status === "COMMITTED"
+                              ? "success"
+                              : "warning"
                         }
                       >
-                        {selectedProject.status === "COMMITTED"
-                          ? "Validé & Actif"
-                          : PROJECT_STATUS_LABELS[selectedProject.status]}
+                        {selectedProject.archived_at
+                          ? "Archivé"
+                          : selectedProject.status === "COMMITTED"
+                            ? "Validé & Actif"
+                            : PROJECT_STATUS_LABELS[selectedProject.status]}
                       </Badge>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400">
@@ -466,6 +478,28 @@ export function ProjectsView({
                   <ActionMenu
                     ariaLabel="Actions du projet"
                     items={[
+                      ...(!selectedProject.archived_at &&
+                      selectedProject.is_completed &&
+                      onArchiveProject
+                        ? [
+                            {
+                              label: "Archiver le projet",
+                              icon: <Archive className="h-3.5 w-3.5" />,
+                              onClick: () =>
+                                onArchiveProject(selectedProject.id),
+                            },
+                          ]
+                        : []),
+                      ...(selectedProject.archived_at && onUnarchiveProject
+                        ? [
+                            {
+                              label: "Désarchiver le projet",
+                              icon: <ArchiveRestore className="h-3.5 w-3.5" />,
+                              onClick: () =>
+                                onUnarchiveProject(selectedProject.id),
+                            },
+                          ]
+                        : []),
                       ...(onShiftProjectDates && selectedProject.items.length > 0
                         ? [
                             {
@@ -550,8 +584,9 @@ export function ProjectsView({
                 );
               })()}
 
-              {/* Double barre d'avancement des décaissements (projets engagés) */}
-              {selectedProject.status === "COMMITTED" &&
+              {/* Double barre d'avancement des décaissements (projets engagés ou terminés) */}
+              {(selectedProject.status === "COMMITTED" ||
+                selectedProject.status === "COMPLETED") &&
                 selectedProject.items.length > 0 &&
                 (() => {
                   const todayIso = getTodayIso();
@@ -896,161 +931,279 @@ export function ProjectsView({
         </div>
       ) : (
         /* ================================================================= */
-        /* VUE 1 : GRILLE DE CARTES DE TOUS LES PROJETS (disposition ancien) */
+        /* VUE 1 : GRILLE DE CARTES DE TOUS LES PROJETS (Actifs / Archivés)  */
         /* ================================================================= */
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
-                Projets & Simulations What-If
-              </h1>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-                Planifiez vos enveloppes (voyages, travaux, achats) et simulez
-                leur impact avant de les valider dans votre timeline.
-              </p>
-            </div>
-            <Button onClick={openCreateProject}>
-              <Plus className="h-4 w-4" />
-              Nouveau projet
-            </Button>
-          </div>
+        (() => {
+          const activeProjects = projects.filter((p) => !p.archived_at);
+          const archivedProjects = projects.filter((p) => Boolean(p.archived_at));
+          const displayedProjects =
+            listTab === "archived" ? archivedProjects : activeProjects;
 
-          {projects.length === 0 ? (
-            <EmptyState
-              icon={<Compass className="h-5 w-5" />}
-              title="Aucun projet planifié"
-              description="Créez votre premier projet ou partez d'un modèle prêt à l'emploi pour tester votre budget."
-              action={
-                <Button onClick={openCreateProject}>
-                  <Plus className="h-4 w-4" />
-                  Créer mon premier projet
-                </Button>
-              }
-            />
-          ) : (
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-              {projects.map((proj) => {
-                const planned = Number(proj.total_planned_amount || 0);
-                const budget = proj.total_budget
-                  ? Number(proj.total_budget)
-                  : null;
-                const pct =
-                  budget && budget > 0
-                    ? Math.min(100, Math.round((planned / budget) * 100))
-                    : null;
-                const overBudget = budget !== null && planned > budget;
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
+                    Projets &amp; Simulations What-If
+                  </h1>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                    Planifiez vos enveloppes (voyages, travaux, achats) et
+                    simulez leur impact avant de les valider dans votre
+                    timeline.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+                    <button
+                      type="button"
+                      onClick={() => setListTab("active")}
+                      className={cn(
+                        "rounded-md px-3 py-1.5 font-semibold transition-colors",
+                        listTab === "active"
+                          ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
+                          : "text-slate-600 dark:text-zinc-400"
+                      )}
+                    >
+                      Actifs ({activeProjects.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setListTab("archived")}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors",
+                        listTab === "archived"
+                          ? "bg-white text-slate-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
+                          : "text-slate-600 dark:text-zinc-400"
+                      )}
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      Archivés ({archivedProjects.length})
+                    </button>
+                  </div>
+                  <Button onClick={openCreateProject}>
+                    <Plus className="h-4 w-4" />
+                    Nouveau projet
+                  </Button>
+                </div>
+              </div>
 
-                return (
-                  <Card
-                    key={proj.id}
-                    className="cursor-pointer transition-colors hover:border-violet-500/50"
-                    onClick={() => {
-                      setDetailTab("expenses");
-                      onSelectProject(proj.id);
-                    }}
-                  >
-                    <CardContent className="flex h-full flex-col justify-between p-5">
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white"
-                              style={{
-                                backgroundColor: proj.color || "#7c3aed",
-                              }}
-                            >
-                              {renderProjectIcon(proj.icon, "h-5 w-5")}
-                            </div>
-                            <div className="min-w-0">
-                              <h2 className="truncate text-[15px] font-semibold text-slate-900 dark:text-zinc-100">
-                                {proj.name}
-                              </h2>
-                              <Badge
-                                variant={
-                                  proj.status === "COMMITTED"
-                                    ? "success"
-                                    : "warning"
-                                }
-                                className="mt-1"
-                              >
-                                {proj.status === "COMMITTED"
-                                  ? "Validé & Actif"
-                                  : "Simulation"}
-                              </Badge>
-                            </div>
-                          </div>
+              {displayedProjects.length === 0 ? (
+                <EmptyState
+                  icon={
+                    listTab === "archived" ? (
+                      <Archive className="h-5 w-5" />
+                    ) : (
+                      <Compass className="h-5 w-5" />
+                    )
+                  }
+                  title={
+                    listTab === "archived"
+                      ? "Aucun projet archivé"
+                      : "Aucun projet planifié"
+                  }
+                  description={
+                    listTab === "archived"
+                      ? "Les projets terminés à 100 % que vous archivez apparaîtront ici."
+                      : "Créez votre premier projet ou partez d'un modèle prêt à l'emploi pour tester votre budget."
+                  }
+                  action={
+                    listTab === "active" ? (
+                      <Button onClick={openCreateProject}>
+                        <Plus className="h-4 w-4" />
+                        Créer mon premier projet
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+                  {displayedProjects.map((proj) => {
+                    const planned = Number(proj.total_planned_amount || 0);
+                    const realized = Number(proj.realized_amount || 0);
+                    const budget = proj.total_budget
+                      ? Number(proj.total_budget)
+                      : null;
+                    const progress =
+                      planned > 0
+                        ? Math.min(100, Math.round((realized / planned) * 100))
+                        : 0;
+                    const isCompleted =
+                      proj.is_completed ?? (planned > 0 && realized >= planned);
+                    const isArchived = Boolean(proj.archived_at);
+                    const overBudget = budget !== null && planned > budget;
 
-                          <div onClick={(e) => e.stopPropagation()}>
-                            <ActionMenu
-                              ariaLabel={`Actions pour ${proj.name}`}
-                              items={[
-                                {
-                                  label: "Modifier",
-                                  icon: <Edit3 className="h-3.5 w-3.5" />,
-                                  onClick: () => openEditProject(proj),
-                                },
-                                {
-                                  label: "Dupliquer",
-                                  icon: <Copy className="h-3.5 w-3.5" />,
-                                  onClick: () => onDuplicateProject(proj.id),
-                                },
-                                {
-                                  label: "Supprimer",
-                                  icon: <Trash2 className="h-3.5 w-3.5" />,
-                                  variant: "danger",
-                                  dividerBefore: true,
-                                  onClick: () => setProjectToDelete(proj),
-                                },
-                              ]}
-                            />
-                          </div>
-                        </div>
+                    return (
+                      <Card
+                        key={proj.id}
+                        className="cursor-pointer transition-colors hover:border-violet-500/50"
+                        onClick={() => {
+                          setDetailTab("expenses");
+                          onSelectProject(proj.id);
+                        }}
+                      >
+                        <CardContent className="flex h-full flex-col justify-between p-5">
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <div
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white"
+                                  style={{
+                                    backgroundColor: proj.color || "#7c3aed",
+                                  }}
+                                >
+                                  {renderProjectIcon(proj.icon, "h-5 w-5")}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <h2 className="truncate text-[15px] font-semibold text-slate-900 dark:text-zinc-100">
+                                    {proj.name}
+                                  </h2>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    {isArchived ? (
+                                      <Badge variant="neutral">Archivé</Badge>
+                                    ) : isCompleted ? (
+                                      <Badge variant="success">
+                                        Terminé · 100 %
+                                      </Badge>
+                                    ) : (
+                                      <Badge
+                                        variant={
+                                          proj.status === "COMMITTED"
+                                            ? "success"
+                                            : "warning"
+                                        }
+                                      >
+                                        {proj.status === "COMMITTED"
+                                          ? "Validé & Actif"
+                                          : "Simulation"}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
 
-                        {proj.description && (
-                          <p className="mt-3 line-clamp-2 text-xs text-slate-500 dark:text-zinc-400">
-                            {proj.description}
-                          </p>
-                        )}
-
-                        <div className="mt-4">
-                          <div className="flex items-baseline justify-between">
-                            <AmountDisplay
-                              amount={planned}
-                              className="text-lg font-semibold text-slate-900 dark:text-zinc-50"
-                            />
-                            {budget !== null && (
-                              <span className="text-xs text-slate-500 dark:text-zinc-400">
-                                / <AmountDisplay amount={budget} />
-                              </span>
-                            )}
-                          </div>
-                          {pct !== null && (
-                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
                               <div
-                                className={cn(
-                                  "h-full rounded-full",
-                                  overBudget ? "bg-rose-500" : "bg-violet-600"
-                                )}
-                                style={{ width: `${pct}%` }}
-                              />
+                                className="shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <ActionMenu
+                                  ariaLabel={`Actions pour ${proj.name}`}
+                                  items={[
+                                    {
+                                      label: "Modifier",
+                                      icon: <Edit3 className="h-3.5 w-3.5" />,
+                                      onClick: () => openEditProject(proj),
+                                    },
+                                    {
+                                      label: "Dupliquer",
+                                      icon: <Copy className="h-3.5 w-3.5" />,
+                                      onClick: () =>
+                                        onDuplicateProject(proj.id),
+                                    },
+                                    ...(onArchiveProject &&
+                                    !isArchived &&
+                                    isCompleted
+                                      ? [
+                                          {
+                                            label: "Archiver",
+                                            icon: (
+                                              <Archive className="h-3.5 w-3.5" />
+                                            ),
+                                            onClick: () =>
+                                              onArchiveProject(proj.id),
+                                          },
+                                        ]
+                                      : []),
+                                    ...(onUnarchiveProject && isArchived
+                                      ? [
+                                          {
+                                            label: "Désarchiver",
+                                            icon: (
+                                              <ArchiveRestore className="h-3.5 w-3.5" />
+                                            ),
+                                            onClick: () =>
+                                              onUnarchiveProject(proj.id),
+                                          },
+                                        ]
+                                      : []),
+                                    {
+                                      label: "Supprimer",
+                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      variant: "danger",
+                                      dividerBefore: true,
+                                      onClick: () => setProjectToDelete(proj),
+                                    },
+                                  ]}
+                                />
+                              </div>
                             </div>
-                          )}
-                        </div>
-                      </div>
 
-                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-zinc-800/80 dark:text-zinc-400">
-                        <span>{proj.items_count} dépense(s) prévue(s)</span>
-                        <span className="font-medium text-violet-600 dark:text-violet-400">
-                          Ouvrir →
-                        </span>
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </>
+                            {proj.description && (
+                              <p className="mt-3 line-clamp-2 text-xs text-slate-500 dark:text-zinc-400">
+                                {proj.description}
+                              </p>
+                            )}
+
+                            {/* Jauge : Dépenses réalisées / Dépenses prévues (comme Objectifs) */}
+                            <div className="mt-4">
+                              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                <AmountDisplay
+                                  amount={realized}
+                                  className="text-lg font-semibold text-slate-900 dark:text-zinc-50"
+                                />
+                                <span className="text-xs text-slate-500 dark:text-zinc-400">
+                                  sur <AmountDisplay amount={planned} />
+                                </span>
+                              </div>
+                              <div className="mt-2 space-y-1">
+                                <div className="flex justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                                  <span>Réalisé</span>
+                                  <span className="font-mono tabular-money">
+                                    {progress}%
+                                  </span>
+                                </div>
+                                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
+                                  <div
+                                    className={cn(
+                                      "h-full rounded-full transition-all",
+                                      progress >= 100
+                                        ? "bg-emerald-500"
+                                        : "bg-violet-600"
+                                    )}
+                                    style={{ width: `${progress}%` }}
+                                  />
+                                </div>
+                              </div>
+                              {budget !== null && (
+                                <p
+                                  className={cn(
+                                    "mt-1.5 text-[11px]",
+                                    overBudget
+                                      ? "font-medium text-rose-600 dark:text-rose-400"
+                                      : "text-slate-500 dark:text-zinc-400"
+                                  )}
+                                >
+                                  Budget cible :{" "}
+                                  <AmountDisplay amount={budget} />
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-zinc-800/80 dark:text-zinc-400">
+                            <span>{proj.items_count} dépense(s) prévue(s)</span>
+                            <span className="font-medium text-violet-600 dark:text-violet-400">
+                              Ouvrir →
+                            </span>
+                          </div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()
       )}
 
       {/* Modal: Create / Edit Project (avec modèles rapides en création) */}

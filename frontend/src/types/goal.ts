@@ -18,6 +18,7 @@ export interface Goal {
   progress_percentage?: number;
   is_completed?: boolean;
   remaining_amount?: number;
+  archived_at?: string | null;
 }
 
 export interface GoalCreate {

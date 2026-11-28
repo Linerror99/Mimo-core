@@ -21,8 +21,8 @@ function GoalsContent() {
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
 
   const { data: goals = [], isLoading } = useQuery({
-    queryKey: ["goals"],
-    queryFn: () => goalService.list(),
+    queryKey: ["goals", "with-archived"],
+    queryFn: () => goalService.list(undefined, true),
   });
 
   const { data: accounts = [] } = useQuery({
@@ -92,6 +92,33 @@ function GoalsContent() {
       await refreshGoals();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Suppression impossible");
+    }
+  };
+
+  const handleArchiveGoal = async (id: string) => {
+    try {
+      await goalService.archive(id);
+      if (selectedGoal?.id === id) setSelectedGoal(null);
+      toast.success("Objectif archivé");
+      await refreshGoals();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Impossible d'archiver l'objectif"
+      );
+    }
+  };
+
+  const handleUnarchiveGoal = async (id: string) => {
+    try {
+      await goalService.unarchive(id);
+      toast.success("Objectif restauré dans les objectifs actifs");
+      await refreshGoals();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Impossible de désarchiver l'objectif"
+      );
     }
   };
 
@@ -175,6 +202,8 @@ function GoalsContent() {
         onCreateGoal={handleCreateGoal}
         onUpdateGoal={handleUpdateGoal}
         onDeleteGoal={handleDeleteGoal}
+        onArchiveGoal={handleArchiveGoal}
+        onUnarchiveGoal={handleUnarchiveGoal}
         onRecordContributionTx={handleRecordContributionTx}
         onDeleteContributionTx={handleDeleteContributionTx}
         onSimulatePurchase={handleSimulatePurchase}
