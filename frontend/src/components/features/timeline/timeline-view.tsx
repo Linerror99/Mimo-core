@@ -22,6 +22,7 @@ import {
   Repeat,
   Search,
   SlidersHorizontal,
+  Split,
   Target,
   Trash2,
   Unlink,
@@ -169,6 +170,7 @@ interface TimelineViewProps {
     importedTxId: string,
     targetTxId: string
   ) => Promise<void> | void;
+  onSplitBankTransfer?: (txId: string) => Promise<void> | void;
   onUnlinkBankTransaction?: (txId: string) => Promise<void> | void;
   onExportPdf?: () => Promise<void> | void;
   defaultOpenCreate?: boolean;
@@ -243,6 +245,7 @@ export function TimelineView({
   onBulkDeleteTemplateOccurrences,
   onDeleteTemplate,
   onMergeBankTransaction,
+  onSplitBankTransfer,
   onUnlinkBankTransaction,
   onExportPdf,
   defaultOpenCreate = false,
@@ -2210,16 +2213,7 @@ export function TimelineView({
                                             ) ||
                                             Boolean(
                                               tx.destination_external_transaction_id
-                                            )) &&
-                                          !(
-                                            tx.type === "TRANSFER" &&
-                                            Boolean(
-                                              tx.external_transaction_id
-                                            ) &&
-                                            Boolean(
-                                              tx.destination_external_transaction_id
-                                            )
-                                          )
+                                            ))
                                             ? [
                                                 {
                                                   label:
@@ -2232,6 +2226,24 @@ export function TimelineView({
                                                     setMergeTargetId("");
                                                     setMergeSearch("");
                                                   },
+                                                },
+                                              ]
+                                            : []),
+                                          ...(onSplitBankTransfer &&
+                                          tx.type === "TRANSFER" &&
+                                          Boolean(tx.external_transaction_id) &&
+                                          Boolean(
+                                            tx.destination_external_transaction_id
+                                          )
+                                            ? [
+                                                {
+                                                  label:
+                                                    "Séparer les 2 banques",
+                                                  icon: (
+                                                    <Split className="h-3.5 w-3.5" />
+                                                  ),
+                                                  onClick: () =>
+                                                    onSplitBankTransfer(tx.id),
                                                 },
                                               ]
                                             : []),
@@ -3273,8 +3285,17 @@ export function TimelineView({
                 (mergingTx.type === "INCOME" && t.type === "EXPENSE"));
 
             const isCompatibleTarget = (t: Transaction) => {
-              // 1. Virement interne existant (accepte 2 jambes : source + destination)
+              // 1. Virement interne existant (accepte 1/2 ou 2/2 depuis un virement bancaire, ou 1 jambe EXPENSE/INCOME)
               if (t.type === "TRANSFER") {
+                if (mergingTx.type === "TRANSFER") {
+                  const srcConflict =
+                    Boolean(mergingTx.external_transaction_id) &&
+                    Boolean(t.external_transaction_id);
+                  const destConflict =
+                    Boolean(mergingTx.destination_external_transaction_id) &&
+                    Boolean(t.destination_external_transaction_id);
+                  return !srcConflict && !destConflict;
+                }
                 if (mergingTx.type === "EXPENSE") {
                   return (
                     !t.external_transaction_id &&
@@ -3304,7 +3325,11 @@ export function TimelineView({
                 Math.abs(Math.abs(Number(t.amount)) - mergingAbs) < 0.005;
               const sameAccount =
                 t.account_id === mergingTx.account_id ||
-                t.destination_account_id === mergingTx.account_id;
+                t.destination_account_id === mergingTx.account_id ||
+                (Boolean(mergingTx.destination_account_id) &&
+                  (t.destination_account_id ===
+                    mergingTx.destination_account_id ||
+                    t.account_id === mergingTx.destination_account_id));
               const interbank = isInterbankPair(t);
               const isPlanned = t.state !== "REALIZED";
 
@@ -3396,14 +3421,20 @@ export function TimelineView({
                     · Montant banque :{" "}
                     <AmountDisplay
                       amount={
-                        mergingTx.type === "EXPENSE"
+                        mergingTx.type === "EXPENSE" ||
+                        mergingTx.type === "TRANSFER"
                           ? -Math.abs(Number(mergingTx.amount))
                           : Math.abs(Number(mergingTx.amount))
                       }
-                      signed
-                      colored
+                      signed={mergingTx.type !== "TRANSFER"}
+                      colored={mergingTx.type !== "TRANSFER"}
                       className="font-semibold"
                     />
+                    {mergingTx.type === "TRANSFER" &&
+                      mergingTx.external_transaction_id &&
+                      mergingTx.destination_external_transaction_id && (
+                        <> · <strong>Banque 2/2</strong></>
+                      )}
                   </p>
                 </div>
 

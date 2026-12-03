@@ -47,6 +47,7 @@ from app.schemas.banking import (
     BankConnectionResponse,
     DiscoveredAccountSchema,
     MergeTransactionResponse,
+    SplitTransferResponse,
     SyncSummaryResponse,
     UnlinkTransactionResponse,
 )
@@ -673,6 +674,66 @@ class BankingSyncService:
                 await tx_service._sync_linked_goal_amount(matched.goal_id)
             return "matched"
 
+        # 2b-bis. Auto-matching EXACT sur un virement interne MIMO saisi manuellement (déjà REALIZED)
+        # Avant d'auto-apparier 2 opérations bancaires entre elles (étape 2c), on vérifie si
+        # l'utilisateur a déjà enregistré son virement interne (non encore lié à cette banque)
+        # avec le même montant exact à ±3 jours.
+        if tx_type == TransactionType.EXPENSE:
+            manual_transfer_filter = and_(
+                Transaction.type == TransactionType.TRANSFER,
+                Transaction.account_id == account.id,
+                Transaction.external_transaction_id.is_(None),
+            )
+        else:
+            manual_transfer_filter = and_(
+                Transaction.type == TransactionType.TRANSFER,
+                Transaction.destination_account_id == account.id,
+                Transaction.destination_external_transaction_id.is_(None),
+            )
+
+        manual_tr_res = await self.db.execute(
+            select(Transaction).where(
+                Transaction.household_id == account.household_id,
+                manual_transfer_filter,
+                Transaction.state == TransactionState.REALIZED,
+                or_(
+                    Transaction.import_source.is_(None),
+                    Transaction.import_source != "open_banking",
+                ),
+                Transaction.deleted_at.is_(None),
+                Transaction.transaction_date >= window_start,
+                Transaction.transaction_date <= window_end,
+            )
+        )
+        manual_tr_matches = [
+            c
+            for c in manual_tr_res.scalars().all()
+            if abs(Decimal(str(c.amount))) == abs(normalized_amount)
+        ]
+        if manual_tr_matches:
+            manual_tr_matches.sort(
+                key=lambda c: abs((c.transaction_date - ext_tx.booking_date).days)
+            )
+            matched_manual_tr = manual_tr_matches[0]
+            if (
+                matched_manual_tr.destination_account_id == account.id
+                and tx_type == TransactionType.INCOME
+            ):
+                matched_manual_tr.destination_external_transaction_id = (
+                    ext_tx.external_transaction_id
+                )
+                if not matched_manual_tr.external_transaction_id:
+                    matched_manual_tr.transaction_date = ext_tx.booking_date
+            else:
+                matched_manual_tr.external_transaction_id = ext_tx.external_transaction_id
+                matched_manual_tr.transaction_date = ext_tx.booking_date
+            matched_manual_tr.import_source = "open_banking"
+            await self.db.flush()
+            await tx_service._sync_linked_project_item(matched_manual_tr)
+            if matched_manual_tr.goal_id:
+                await tx_service._sync_linked_goal_amount(matched_manual_tr.goal_id)
+            return "matched"
+
         # 2c. Auto-détection de virement inter-banques (2 comptes synchronisés du même foyer) :
         # Si une opération bancaire opposée (EXPENSE <-> INCOME) de montant EXACT existe déjà
         # sur un AUTRE compte du foyer à ±3 jours -> fusion en un seul TRANSFER à 2 jambes !
@@ -792,47 +853,88 @@ class BankingSyncService:
 
         # CAS 1 : Fusion dans un virement interne existant (supporte 2 jambes : source + destination)
         if target_tx.type == TransactionType.TRANSFER:
-            is_destination_leg = (
-                bank_account_id == target_tx.destination_account_id
-                or (
-                    imported_type == TransactionType.INCOME
-                    and bank_account_id != target_tx.account_id
-                )
-            )
-            if is_destination_leg:
-                if target_tx.destination_external_transaction_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="La réception (destination) de ce virement est déjà liée à une opération bancaire.",
-                    )
-            else:
-                if target_tx.external_transaction_id:
+            # CAS 1A : L'écriture bancaire importée est elle-même un TRANSFER (1/2 ou 2/2 auto-apparié)
+            # -> on transfère les 1 ou 2 identifiants bancaires sur le virement Mimo cible !
+            if imported_type == TransactionType.TRANSFER:
+                src_ext = imported_tx.external_transaction_id
+                dest_ext = imported_tx.destination_external_transaction_id
+                src_acc = imported_tx.account_id
+                dest_acc = imported_tx.destination_account_id
+
+                if src_ext and target_tx.external_transaction_id:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="L'envoi (source) de ce virement est déjà lié à une opération bancaire.",
                     )
+                if dest_ext and target_tx.destination_external_transaction_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="La réception (destination) de ce virement est déjà liée à une opération bancaire.",
+                    )
 
-            imported_tx.external_transaction_id = None
-            imported_tx.destination_external_transaction_id = None
-            await self.db.flush()
-            await self.db.delete(imported_tx)
-            await self.db.flush()
+                imported_tx.external_transaction_id = None
+                imported_tx.destination_external_transaction_id = None
+                await self.db.flush()
+                await self.db.delete(imported_tx)
+                await self.db.flush()
 
-            if is_destination_leg:
-                if not target_tx.destination_account_id:
-                    target_tx.destination_account_id = bank_account_id
-                target_tx.destination_external_transaction_id = ext_id
-                # Conserve la date source si la jambe source est déjà liée
-                if not target_tx.external_transaction_id:
+                if src_ext:
+                    target_tx.account_id = src_acc
+                    target_tx.external_transaction_id = src_ext
                     target_tx.transaction_date = bank_date
-            else:
-                target_tx.account_id = bank_account_id
-                target_tx.external_transaction_id = ext_id
-                target_tx.transaction_date = bank_date
+                if dest_ext:
+                    if dest_acc:
+                        target_tx.destination_account_id = dest_acc
+                    target_tx.destination_external_transaction_id = dest_ext
+                    if not target_tx.external_transaction_id:
+                        target_tx.transaction_date = bank_date
 
-            target_tx.amount = -imported_amount_abs
-            target_tx.state = TransactionState.REALIZED
-            target_tx.import_source = "open_banking"
+                target_tx.amount = -imported_amount_abs
+                target_tx.state = TransactionState.REALIZED
+                target_tx.import_source = "open_banking"
+            else:
+                # CAS 1B : Fusion d'une jambe simple (EXPENSE source ou INCOME destination)
+                is_destination_leg = (
+                    bank_account_id == target_tx.destination_account_id
+                    or (
+                        imported_type == TransactionType.INCOME
+                        and bank_account_id != target_tx.account_id
+                    )
+                )
+                if is_destination_leg:
+                    if target_tx.destination_external_transaction_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="La réception (destination) de ce virement est déjà liée à une opération bancaire.",
+                        )
+                else:
+                    if target_tx.external_transaction_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="L'envoi (source) de ce virement est déjà lié à une opération bancaire.",
+                        )
+
+                imported_tx.external_transaction_id = None
+                imported_tx.destination_external_transaction_id = None
+                await self.db.flush()
+                await self.db.delete(imported_tx)
+                await self.db.flush()
+
+                if is_destination_leg:
+                    if not target_tx.destination_account_id:
+                        target_tx.destination_account_id = bank_account_id
+                    target_tx.destination_external_transaction_id = ext_id
+                    # Conserve la date source si la jambe source est déjà liée
+                    if not target_tx.external_transaction_id:
+                        target_tx.transaction_date = bank_date
+                else:
+                    target_tx.account_id = bank_account_id
+                    target_tx.external_transaction_id = ext_id
+                    target_tx.transaction_date = bank_date
+
+                target_tx.amount = -imported_amount_abs
+                target_tx.state = TransactionState.REALIZED
+                target_tx.import_source = "open_banking"
 
         # CAS 2 : Fusion de 2 opérations de sens opposé sur 2 comptes différents -> conversion en TRANSFER 2 jambes
         elif (
@@ -941,6 +1043,122 @@ class BankingSyncService:
             import_source=tx.import_source,
             external_transaction_id=tx.external_transaction_id,
             destination_external_transaction_id=tx.destination_external_transaction_id,
+        )
+
+    async def split_bank_transfer(
+        self,
+        household_id: str,
+        tx_id: str,
+    ) -> SplitTransferResponse:
+        """
+        Sépare un virement synchronisé 2/2 (débit banque source + crédit banque destination)
+        en 2 écritures bancaires indépendantes (`EXPENSE` + `INCOME`), chacune conservant son
+        `external_transaction_id` et `import_source="open_banking"` pour pouvoir être reliée
+        à n'importe quelle opération Mimo.
+
+        Si le virement portait des liens Mimo (récurrence, projet ou objectif), il est conservé
+        tel quel en mode manuel et les 2 écritures bancaires sont recréées à côté.
+        """
+        tx_service = TransactionService(self.db)
+        tx = await tx_service.get_transaction(tx_id, household_id)
+        if not tx:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Transaction introuvable.",
+            )
+
+        if (
+            tx.type != TransactionType.TRANSFER
+            or not tx.external_transaction_id
+            or not tx.destination_external_transaction_id
+            or not tx.destination_account_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Seul un virement synchronisé sur 2 banques (2/2) peut être séparé.",
+            )
+
+        src_ext = tx.external_transaction_id
+        dest_ext = tx.destination_external_transaction_id
+        src_acc = tx.account_id
+        dest_acc = tx.destination_account_id
+        amount_abs = abs(Decimal(str(tx.amount)))
+        tx_date = tx.transaction_date
+        base_desc = tx.description or "Virement bancaire"
+        has_mimo_links = bool(
+            tx.recurring_template_id or tx.project_id or tx.goal_id
+        )
+
+        if has_mimo_links:
+            # Conserver le virement Mimo intact en manuel et recréer les 2 jambes bancaires
+            tx.external_transaction_id = None
+            tx.destination_external_transaction_id = None
+            tx.import_source = "manual"
+            await self.db.flush()
+
+            source_tx = Transaction(
+                household_id=tx.household_id,
+                account_id=src_acc,
+                description=base_desc[:255],
+                amount=-amount_abs,
+                transaction_date=tx_date,
+                type=TransactionType.EXPENSE,
+                state=TransactionState.REALIZED,
+                recurrence_frequency=RecurrenceFrequency.NONE,
+                external_transaction_id=src_ext,
+                import_source="open_banking",
+            )
+            dest_tx = Transaction(
+                household_id=tx.household_id,
+                account_id=dest_acc,
+                description=base_desc[:255],
+                amount=amount_abs,
+                transaction_date=tx_date,
+                type=TransactionType.INCOME,
+                state=TransactionState.REALIZED,
+                recurrence_frequency=RecurrenceFrequency.NONE,
+                external_transaction_id=dest_ext,
+                import_source="open_banking",
+            )
+            self.db.add_all([source_tx, dest_tx])
+            await self.db.commit()
+            await self.db.refresh(source_tx)
+            await self.db.refresh(dest_tx)
+            return SplitTransferResponse(
+                source_transaction_id=source_tx.id,
+                destination_transaction_id=dest_tx.id,
+                preserved_transfer_id=tx.id,
+            )
+
+        # Virement purement issu de la synchro : on reconvertit en 1 débit + 1 crédit open_banking
+        tx.destination_external_transaction_id = None
+        tx.destination_account_id = None
+        tx.type = TransactionType.EXPENSE
+        tx.amount = -amount_abs
+        tx.import_source = "open_banking"
+        await self.db.flush()
+
+        dest_tx = Transaction(
+            household_id=tx.household_id,
+            account_id=dest_acc,
+            description=base_desc[:255],
+            amount=amount_abs,
+            transaction_date=tx_date,
+            type=TransactionType.INCOME,
+            state=TransactionState.REALIZED,
+            recurrence_frequency=RecurrenceFrequency.NONE,
+            external_transaction_id=dest_ext,
+            import_source="open_banking",
+        )
+        self.db.add(dest_tx)
+        await self.db.commit()
+        await self.db.refresh(tx)
+        await self.db.refresh(dest_tx)
+
+        return SplitTransferResponse(
+            source_transaction_id=tx.id,
+            destination_transaction_id=dest_tx.id,
+            preserved_transfer_id=None,
         )
 
     async def _load_category_hints(self, household_id: str) -> dict[str, str]:

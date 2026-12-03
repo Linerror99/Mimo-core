@@ -92,3 +92,9 @@ export interface MergeBankTransactionResponse {
   destination_external_transaction_id?: string | null;
   import_source: string;
 }
+
+export interface SplitBankTransferResponse {
+  source_transaction_id: string;
+  destination_transaction_id: string;
+  preserved_transfer_id?: string | null;
+}
