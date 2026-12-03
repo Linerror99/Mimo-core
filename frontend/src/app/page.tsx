@@ -1,5 +1,6 @@
 import React from "react";
 import Link from "next/link";
+import { ThemeToggle } from "@/components/shared/theme-toggle";
 import {
   ArrowRight,
   Building2,
@@ -128,6 +129,7 @@ export default function LandingPage() {
           </nav>
 
           <div className="flex items-center gap-2">
+            <ThemeToggle />
             <Link
               href="/login"
               className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-zinc-300 dark:hover:bg-zinc-800 sm:text-sm"

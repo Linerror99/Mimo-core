@@ -34,6 +34,7 @@ from app.schemas.banking import (
     LinkAccountsRequest,
     MergeTransactionRequest,
     MergeTransactionResponse,
+    SplitTransferResponse,
     SyncSummaryResponse,
     UnlinkTransactionResponse,
 )
@@ -223,6 +224,26 @@ async def unlink_bank_transaction(
     """Détache une transaction de sa liaison Open Banking."""
     service = BankingSyncService(db)
     return await service.unlink_bank_transaction(
+        household_id=current_user.household_id,
+        tx_id=tx_id,
+    )
+
+
+@router.post(
+    "/transactions/{tx_id}/split",
+    response_model=SplitTransferResponse,
+)
+async def split_bank_transfer(
+    tx_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Sépare un virement bancaire 2/2 (débit banque source + crédit banque destination)
+    en 2 opérations bancaires indépendantes pour pouvoir les relier individuellement.
+    """
+    service = BankingSyncService(db)
+    return await service.split_bank_transfer(
         household_id=current_user.household_id,
         tx_id=tx_id,
     )
