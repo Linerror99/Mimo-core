@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TimelineView } from "@/components/features/timeline/timeline-view";
 import { ValidationModal } from "@/components/features/timeline/validation-modal";
-import { ProjectionView } from "@/components/features/projection/projection-view";
+import { PurchaseSimulatorCard } from "@/components/features/goals/purchase-simulator-card";
 import { AccountsView } from "@/components/features/accounts/accounts-view";
 import type { Account } from "@/types/account";
 import type { Transaction } from "@/types/transaction";
@@ -160,22 +160,21 @@ describe("Audit Fixes — Contrats, ValidationModal, ConfirmDialog & Simulateur"
     const onCommit = vi.fn();
 
     render(
-      <ProjectionView
-        isLoading={false}
-        horizonMonths={12}
-        onChangeHorizon={vi.fn()}
-        projections={[]}
+      <PurchaseSimulatorCard
         accounts={ACCOUNTS}
-        onSimulatePurchase={onSimulate}
-        onCommitSimulation={onCommit}
+        defaultOpen
+        onSimulate={onSimulate}
+        onCommit={onCommit}
       />
     );
 
-    await user.click(screen.getByRole("button", { name: /simuler un achat/i }));
-    await user.type(screen.getByLabelText(/nom du projet/i), "Vélo électrique");
+    await user.type(
+      screen.getByLabelText(/nom de l'achat/i),
+      "Vélo électrique"
+    );
     await user.type(screen.getByLabelText(/montant total/i), "1200");
     await user.click(
-      screen.getByRole("button", { name: /lancer la simulation/i })
+      screen.getByRole("button", { name: /simuler l'impact/i })
     );
 
     expect(onSimulate).toHaveBeenCalledWith(
@@ -191,7 +190,7 @@ describe("Audit Fixes — Contrats, ValidationModal, ConfirmDialog & Simulateur"
     ).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: /valider et planifier/i })
+      screen.getByRole("button", { name: /valider et intégrer/i })
     );
     expect(onCommit).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -515,4 +515,135 @@ describe("Open Banking UI — Connexions, Synchro manuelle & Fusion Timeline", (
     );
     expect(onMerge).toHaveBeenCalledWith("tx-bnp-credit", "tx-tr-half");
   });
+
+  it("permet de fusionner un virement Banque 2/2 dans un virement Mimo ou de séparer les 2 banques", async () => {
+    const user = userEvent.setup();
+    const onMerge = vi.fn();
+    const onSplit = vi.fn();
+
+    const twoAccounts: Account[] = [
+      ...ACCOUNTS,
+      {
+        id: "acc-bnp",
+        household_id: "h-1",
+        name: "BNP",
+        type: "CHECKING",
+        initial_balance: 500,
+        current_balance: 800,
+        currency: "EUR",
+        is_active: true,
+        closed_at: null,
+        sync_enabled: true,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const txs: Transaction[] = [
+      {
+        id: "tx-bank-2of2",
+        household_id: "h-1",
+        account_id: "acc-sg",
+        category_id: null,
+        destination_account_id: "acc-bnp",
+        description: "VIR AUTO 2/2",
+        amount: -300,
+        transaction_date: "2026-11-20",
+        type: "TRANSFER",
+        notes: null,
+        state: "REALIZED",
+        recurrence_frequency: "NONE",
+        recurrence_end_date: null,
+        parent_transaction_id: null,
+        recurring_template_id: null,
+        is_active: true,
+        deleted_at: null,
+        external_transaction_id: "sg_tx_300",
+        destination_external_transaction_id: "bnp_tx_300",
+        import_source: "open_banking",
+        created_at: "2026-11-20T00:00:00Z",
+        updated_at: "2026-11-20T00:00:00Z",
+      },
+      {
+        id: "tx-mimo-tr",
+        household_id: "h-1",
+        account_id: "acc-sg",
+        category_id: null,
+        destination_account_id: "acc-bnp",
+        description: "Mon virement Mimo SG -> BNP",
+        amount: -300,
+        transaction_date: "2026-11-25",
+        type: "TRANSFER",
+        notes: null,
+        state: "PROJECTED",
+        recurrence_frequency: "NONE",
+        recurrence_end_date: null,
+        parent_transaction_id: null,
+        recurring_template_id: null,
+        is_active: true,
+        deleted_at: null,
+        external_transaction_id: null,
+        destination_external_transaction_id: null,
+        import_source: "manual",
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+      },
+    ];
+
+    render(
+      <TimelineView
+        isLoading={false}
+        year={2026}
+        month={11}
+        onChangeMonth={vi.fn()}
+        transactions={txs}
+        allTransactions={txs}
+        templates={[]}
+        accounts={twoAccounts}
+        categories={[]}
+        onCreateTransaction={vi.fn()}
+        onUpdateTransaction={vi.fn()}
+        onDeleteTransaction={vi.fn()}
+        onValidateTransaction={vi.fn()}
+        onCreateTemplate={vi.fn()}
+        onDeleteTemplate={vi.fn()}
+        onMergeBankTransaction={onMerge}
+        onSplitBankTransfer={onSplit}
+        onUnlinkBankTransaction={vi.fn()}
+      />
+    );
+
+    // 1. Fusion directe du virement Banque 2/2 dans le virement Mimo
+    await user.click(
+      screen.getByRole("button", { name: /actions pour vir auto 2\/2/i })
+    );
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: /fusionner avec une opération prévue/i,
+      })
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: /fusionner avec une opération déjà prévue/i,
+    });
+    expect(
+      within(dialog).getByText("Mon virement Mimo SG -> BNP")
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialog).getByRole("button", { name: /mon virement mimo sg -> bnp/i })
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: /fusionner et valider/i })
+    );
+    expect(onMerge).toHaveBeenCalledWith("tx-bank-2of2", "tx-mimo-tr");
+
+    // 2. Séparer les 2 banques depuis le menu ⋯ du virement 2/2
+    await user.click(
+      screen.getByRole("button", { name: /actions pour vir auto 2\/2/i })
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: /séparer les 2 banques/i })
+    );
+    expect(onSplit).toHaveBeenCalledWith("tx-bank-2of2");
+  });
 });

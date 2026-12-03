@@ -132,3 +132,9 @@ class UnlinkTransactionResponse(BaseModel):
     import_source: str
     external_transaction_id: Optional[str] = None
     destination_external_transaction_id: Optional[str] = None
+
+
+class SplitTransferResponse(BaseModel):
+    source_transaction_id: str
+    destination_transaction_id: str
+    preserved_transfer_id: Optional[str] = None

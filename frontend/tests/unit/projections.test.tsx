@@ -43,6 +43,9 @@ describe("ProjectionView — Horizon 5 ans & Détection des mois déficitaires",
 
     expect(screen.getByTestId("deficit-months-count")).toHaveTextContent("1");
     expect(screen.getByText("Déficit")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /simuler un achat/i })
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "5 ans" }));
     expect(onChangeHorizon).toHaveBeenCalledWith(60);

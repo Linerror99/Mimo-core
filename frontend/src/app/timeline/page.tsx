@@ -288,10 +288,26 @@ function TimelineContent() {
   const handleUnlinkBankTransaction = async (txId: string) => {
     try {
       await bankingService.unlinkTransaction(txId);
-      toast.success("Opération déliée de la synchronisation bancaire");
+      toast.success(
+        "Opération déliée de la banque (lancez une synchro si vous souhaitez réimporter l'écriture bancaire)"
+      );
       await invalidateAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Action impossible");
+    }
+  };
+
+  const handleSplitBankTransfer = async (txId: string) => {
+    try {
+      await bankingService.splitTransfer(txId);
+      toast.success(
+        "Les 2 opérations bancaires ont été séparées : vous pouvez maintenant les relier à votre opération Mimo"
+      );
+      await invalidateAll();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Séparation impossible"
+      );
     }
   };
 
@@ -325,6 +341,7 @@ function TimelineContent() {
         onBulkDeleteTemplateOccurrences={handleBulkDeleteTemplateOccurrences}
         onDeleteTemplate={handleDeleteTemplate}
         onMergeBankTransaction={handleMergeBankTransaction}
+        onSplitBankTransfer={handleSplitBankTransfer}
         onUnlinkBankTransaction={handleUnlinkBankTransaction}
         onExportPdf={handleExportPdf}
         defaultOpenCreate={searchParams.get("new") === "1"}

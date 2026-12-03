@@ -8,6 +8,7 @@ import type {
   BankInstitution,
   BankSyncSummary,
   MergeBankTransactionResponse,
+  SplitBankTransferResponse,
 } from "@/types/banking";
 
 export const bankingService = {
@@ -88,6 +89,13 @@ export const bankingService = {
     await apiRequest(`/banking/transactions/${txId}/unlink`, {
       method: "POST",
     });
+  },
+
+  async splitTransfer(txId: string): Promise<SplitBankTransferResponse> {
+    return apiRequest<SplitBankTransferResponse>(
+      `/banking/transactions/${txId}/split`,
+      { method: "POST" }
+    );
   },
 
   async unlinkAccount(accountId: string): Promise<void> {

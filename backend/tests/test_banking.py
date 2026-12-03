@@ -775,3 +775,195 @@ class TestOpenBanking:
         assert sg_120.destination_account_id == bnp.id
         assert sg_120.external_transaction_id == "sg_120_id"
         assert sg_120.destination_external_transaction_id == "bnp_120_id"
+
+    async def test_sync_prefers_manual_realized_transfer_and_merge_or_split_2of2_transfer(
+        self,
+        client: AsyncClient,
+        test_user_token: str,
+        db_session: AsyncSession,
+        test_user_household_id: str,
+        test_user,
+    ):
+        """
+        Couvre les 3 scénarios du bug virements inter-banques :
+        1. Synchro SG (-200€) + BNP (+200€) quand un virement Mimo manuel REALIZED existe déjà ->
+           les 2 banques se rattachent directement sur le virement Mimo (0 doublon).
+        2. Fusion d'un virement bancaire déjà en 2/2 dans un virement Mimo (ex. date > ±3j) ->
+           transfère les 2 external_transaction_id sur le virement Mimo et supprime le doublon.
+        3. Split d'un virement 2/2 (`POST /split`) -> sépare en 2 écritures `open_banking`
+           (débit SG + crédit BNP) qui peuvent être reliées à nouveau.
+        """
+        headers = {"Authorization": f"Bearer {test_user_token}"}
+        today = date.today()
+
+        conn_sg = BankConnection(
+            household_id=test_user_household_id,
+            user_id=test_user.id,
+            provider="mock",
+            institution_name="Société Générale",
+            institution_country="FR",
+            session_id="sess_fix_sg",
+            state_token="state_fix_sg",
+            status="ACTIVE",
+            consent_expires_at=datetime.utcnow() + timedelta(days=60),
+        )
+        conn_bnp = BankConnection(
+            household_id=test_user_household_id,
+            user_id=test_user.id,
+            provider="mock",
+            institution_name="BNP Paribas",
+            institution_country="FR",
+            session_id="sess_fix_bnp",
+            state_token="state_fix_bnp",
+            status="ACTIVE",
+            consent_expires_at=datetime.utcnow() + timedelta(days=60),
+        )
+        db_session.add_all([conn_sg, conn_bnp])
+        await db_session.flush()
+
+        sg = Account(
+            household_id=test_user_household_id,
+            name="SG Fix",
+            type=AccountType.CHECKING,
+            initial_balance=Decimal("1000.00"),
+            bank_connection_id=conn_sg.id,
+            external_account_id="ext_fix_sg",
+            sync_enabled=True,
+            sync_from_date=today - timedelta(days=10),
+        )
+        bnp = Account(
+            household_id=test_user_household_id,
+            name="BNP Fix",
+            type=AccountType.CHECKING,
+            initial_balance=Decimal("500.00"),
+            bank_connection_id=conn_bnp.id,
+            external_account_id="ext_fix_bnp",
+            sync_enabled=True,
+            sync_from_date=today - timedelta(days=10),
+        )
+        db_session.add_all([sg, bnp])
+        await db_session.flush()
+
+        # --- Scénario 1 : Virement Mimo manuel déjà REALIZED -> auto-attaché par SG puis BNP ---
+        mimo_manual_tr = Transaction(
+            household_id=test_user_household_id,
+            account_id=sg.id,
+            destination_account_id=bnp.id,
+            description="Mon virement loyer SG -> BNP",
+            amount=Decimal("-200.00"),
+            transaction_date=today,
+            type=TransactionType.TRANSFER,
+            state=TransactionState.REALIZED,
+            import_source="manual",
+        )
+        db_session.add(mimo_manual_tr)
+        await db_session.commit()
+
+        sg_svc = BankingSyncService(
+            db_session,
+            provider=MockBankProvider(
+                custom_transactions=[
+                    ExternalTransaction(
+                        external_transaction_id="sg_200_id",
+                        booking_date=today,
+                        amount=Decimal("-200.00"),
+                        description="VIR VERS BNP",
+                    )
+                ]
+            ),
+        )
+        s1 = await sg_svc.sync_connection(test_user_household_id, conn_sg.id)
+        assert s1.matched == 1
+        assert s1.imported == 0
+
+        bnp_svc = BankingSyncService(
+            db_session,
+            provider=MockBankProvider(
+                custom_transactions=[
+                    ExternalTransaction(
+                        external_transaction_id="bnp_200_id",
+                        booking_date=today,
+                        amount=Decimal("200.00"),
+                        description="VIR RECU DE SG",
+                    )
+                ]
+            ),
+        )
+        s2 = await bnp_svc.sync_connection(test_user_household_id, conn_bnp.id)
+        assert s2.matched == 1
+        assert s2.imported == 0
+
+        await db_session.refresh(mimo_manual_tr)
+        assert mimo_manual_tr.external_transaction_id == "sg_200_id"
+        assert mimo_manual_tr.destination_external_transaction_id == "bnp_200_id"
+        assert mimo_manual_tr.description == "Mon virement loyer SG -> BNP"
+
+        # --- Scénario 2 : Fusion directe d'un TRANSFER Banque 2/2 dans un TRANSFER Mimo ---
+        bank_paired_tr = Transaction(
+            household_id=test_user_household_id,
+            account_id=sg.id,
+            destination_account_id=bnp.id,
+            description="VIR AUTO 2/2",
+            amount=Decimal("-300.00"),
+            transaction_date=today,
+            type=TransactionType.TRANSFER,
+            state=TransactionState.REALIZED,
+            external_transaction_id="sg_300_id",
+            destination_external_transaction_id="bnp_300_id",
+            import_source="open_banking",
+        )
+        mimo_planned_tr = Transaction(
+            household_id=test_user_household_id,
+            account_id=sg.id,
+            destination_account_id=bnp.id,
+            description="Mon virement mensuel prévu",
+            amount=Decimal("-310.00"),
+            transaction_date=today + timedelta(days=6),
+            type=TransactionType.TRANSFER,
+            state=TransactionState.PROJECTED,
+            import_source="manual",
+        )
+        db_session.add_all([bank_paired_tr, mimo_planned_tr])
+        await db_session.commit()
+
+        merge_2of2 = await client.post(
+            f"/api/v1/banking/transactions/{bank_paired_tr.id}/merge",
+            json={"target_transaction_id": mimo_planned_tr.id},
+            headers=headers,
+        )
+        assert merge_2of2.status_code == 200
+        mdata = merge_2of2.json()
+        assert mdata["merged_transaction_id"] == mimo_planned_tr.id
+        assert mdata["external_transaction_id"] == "sg_300_id"
+        assert mdata["destination_external_transaction_id"] == "bnp_300_id"
+        assert float(mdata["amount"]) == pytest.approx(-300.00)
+        assert mdata["state"] == "REALIZED"
+
+        # Le doublon bancaire a disparu et la description Mimo est conservée
+        dup_gone = await client.get(f"/api/v1/transactions/{bank_paired_tr.id}", headers=headers)
+        assert dup_gone.status_code == 404
+        await db_session.refresh(mimo_planned_tr)
+        assert mimo_planned_tr.description == "Mon virement mensuel prévu"
+
+        # --- Scénario 3 : Split d'un TRANSFER 2/2 en 2 opérations bancaires reliables ---
+        split_res = await client.post(
+            f"/api/v1/banking/transactions/{mimo_planned_tr.id}/split",
+            headers=headers,
+        )
+        assert split_res.status_code == 200
+        sdata = split_res.json()
+        assert sdata["source_transaction_id"] == mimo_planned_tr.id
+        assert sdata["destination_transaction_id"] != mimo_planned_tr.id
+
+        src_after = (
+            await client.get(f"/api/v1/transactions/{sdata['source_transaction_id']}", headers=headers)
+        ).json()
+        dst_after = (
+            await client.get(f"/api/v1/transactions/{sdata['destination_transaction_id']}", headers=headers)
+        ).json()
+        assert src_after["type"] == "EXPENSE"
+        assert src_after["external_transaction_id"] == "sg_300_id"
+        assert src_after["import_source"] == "open_banking"
+        assert dst_after["type"] == "INCOME"
+        assert dst_after["external_transaction_id"] == "bnp_300_id"
+        assert dst_after["import_source"] == "open_banking"
